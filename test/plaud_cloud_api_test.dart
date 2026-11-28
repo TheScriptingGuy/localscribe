@@ -186,6 +186,97 @@ void main() {
     expect(devices.first.modelLabel, 'Plaud Note');
   });
 
+  test('login() throws PlaudMfaRequired when status is 10001 (MFA required)',
+      () async {
+    final adapter = _FakeAdapter((o) async {
+      if (o.path == '/config/security') {
+        return {
+          'status': 0,
+          'data': {'pass_pub_key': _refPub, 'pass_algorithm': 'secp256k1'},
+        };
+      }
+      // Live shape captured from the app: flat envelope, MFA data nested.
+      return {
+        'access_token': '',
+        'refresh_token': '',
+        'status': 10001,
+        'msg': 'MFA required',
+        'data': {
+          'available_methods': ['totp', 'email', 'recovery_code'],
+          'method': 'totp',
+          'pre_token': 'pre-tok-abc',
+          'email_masked': 'w***n@gmail.com',
+          'expires_in': 600,
+          'cooldown_remaining': 0,
+        },
+      };
+    });
+    final api = PlaudCloudApi(
+        dio: Dio(BaseOptions(baseUrl: 'https://example.com'))
+          ..httpClientAdapter = adapter);
+
+    try {
+      await api.login('a@b.c', 'hunter2');
+      fail('expected PlaudMfaRequired');
+    } on PlaudMfaRequired catch (mfa) {
+      expect(mfa.preToken, 'pre-tok-abc');
+      expect(mfa.availableMethods, ['totp', 'email', 'recovery_code']);
+      expect(mfa.defaultMethod, 'totp');
+      expect(mfa.emailMasked, 'w***n@gmail.com');
+      expect(mfa.expiresIn, 600);
+      expect(mfa.hasTotp, isTrue);
+      expect(mfa.hasEmail, isTrue);
+    }
+  });
+
+  test('mfaSendCode() POSTs {pre_token} to /auth/mfa/send-code', () async {
+    final adapter = _FakeAdapter((o) async {
+      return {
+        'status': 0,
+        'msg': 'success',
+        'data': {'email_masked': 'w***n@gmail.com', 'expires_in': 600},
+      };
+    });
+    final api = PlaudCloudApi(
+        dio: Dio(BaseOptions(baseUrl: 'https://example.com'))
+          ..httpClientAdapter = adapter);
+
+    final d = await api.mfaSendCode('pre-tok-abc');
+
+    final req = adapter.seen.single;
+    expect(req.path, '/auth/mfa/send-code');
+    expect(req.data, {'pre_token': 'pre-tok-abc'});
+    expect(d['email_masked'], 'w***n@gmail.com');
+  });
+
+  test('mfaVerifyCode() POSTs {pre_token,code} to /auth/mfa/verify-code and '
+      'parses the issued session', () async {
+    final adapter = _FakeAdapter((o) async {
+      return {
+        'access_token': 'AT2',
+        'refresh_token': 'RT2',
+        'status': 0,
+        'msg': 'success',
+        'token_type': 'bearer',
+        'uid': 'user-123',
+        'ut_expires_in': 86400,
+      };
+    });
+    final api = PlaudCloudApi(
+        dio: Dio(BaseOptions(baseUrl: 'https://example.com'))
+          ..httpClientAdapter = adapter);
+
+    final session = await api.mfaVerifyCode('pre-tok-abc', '529795');
+
+    final req = adapter.seen.single;
+    expect(req.path, '/auth/mfa/verify-code');
+    expect(req.data, {'pre_token': 'pre-tok-abc', 'code': '529795'});
+    expect(session.accessToken, 'AT2');
+    expect(session.refreshToken, 'RT2');
+    expect(session.userId, 'user-123');
+    expect(session.expiresIn, 86400);
+  });
+
   test('loadAccount() lists devices and signs every serial', () async {
     final adapter = _FakeAdapter((o) async {
       switch (o.path) {

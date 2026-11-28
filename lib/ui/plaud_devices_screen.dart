@@ -81,7 +81,20 @@ class _PlaudDevicesScreenState extends State<PlaudDevicesScreen> {
       _error = null;
     });
     try {
-      final acc = await PlaudCloudApi().loadAccount(email, password);
+      final api = PlaudCloudApi();
+      PlaudSession session;
+      try {
+        session = await api.loginSecure(email, password);
+      } on PlaudMfaRequired catch (mfa) {
+        final resolved = await _resolveMfa(api, mfa);
+        if (resolved == null) {
+          // User cancelled the code prompt — leave the sign-in form as-is.
+          if (mounted) setState(() => _busy = false);
+          return;
+        }
+        session = resolved;
+      }
+      final acc = await api.accountFromSession(session);
       if (!mounted) return;
       final pem = acc.privateKeyPem;
       if (pem == null || pem.isEmpty) {
@@ -131,6 +144,122 @@ class _PlaudDevicesScreenState extends State<PlaudDevicesScreen> {
         _busy = false;
         _error = '$e';
       });
+    }
+  }
+
+  /// Prompts for the 6-digit two-step-verification code after [PlaudCloudApi
+  /// .loginSecure] throws [PlaudMfaRequired] (the account has an authenticator
+  /// app and/or email code enabled). Lets the user switch to the email code
+  /// if they don't have the authenticator app to hand. Returns the completed
+  /// session, or null if the user cancelled.
+  Future<PlaudSession?> _resolveMfa(PlaudCloudApi api, PlaudMfaRequired mfa) async {
+    final codeCtrl = TextEditingController();
+    // Owned by the dialog below; must live outside StatefulBuilder's builder
+    // closure (which reruns on every setDialogState call) or each rebuild
+    // would reset them back to their initial values.
+    var method = mfa.defaultMethod;
+    var sending = false;
+    var verifying = false;
+    String? error;
+    try {
+      return await showDialog<PlaudSession?>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            Future<void> sendEmailCode() async {
+              setDialogState(() {
+                sending = true;
+                error = null;
+              });
+              try {
+                await api.mfaSendCode(mfa.preToken);
+              } catch (e) {
+                error = '$e';
+              }
+              setDialogState(() => sending = false);
+            }
+
+            Future<void> submit() async {
+              final code = codeCtrl.text.trim();
+              if (code.isEmpty) return;
+              setDialogState(() {
+                verifying = true;
+                error = null;
+              });
+              try {
+                final session = await api.mfaVerifyCode(mfa.preToken, code);
+                if (ctx.mounted) Navigator.of(ctx).pop(session);
+              } catch (e) {
+                setDialogState(() {
+                  verifying = false;
+                  error = '$e';
+                });
+              }
+            }
+
+            return AlertDialog(
+              title: const Text('Two-step verification'),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(method == 'email'
+                      ? 'Enter the 6-digit code Plaud emailed to '
+                          '${mfa.emailMasked.isEmpty ? "your address" : mfa.emailMasked}.'
+                      : 'Enter the 6-digit code from your authenticator app.'),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: codeCtrl,
+                    keyboardType: TextInputType.number,
+                    maxLength: 6,
+                    autofocus: true,
+                    decoration:
+                        const InputDecoration(labelText: 'Code', counterText: ''),
+                    onSubmitted: (_) => verifying ? null : submit(),
+                  ),
+                  if (mfa.hasEmail && method != 'email')
+                    TextButton(
+                      onPressed: sending
+                          ? null
+                          : () {
+                              setDialogState(() => method = 'email');
+                              sendEmailCode();
+                            },
+                      child: Text(sending
+                          ? 'Sending…'
+                          : "I don't have my authenticator app"),
+                    ),
+                  if (mfa.hasTotp && method != mfa.defaultMethod)
+                    TextButton(
+                      onPressed: () =>
+                          setDialogState(() => method = mfa.defaultMethod),
+                      child: const Text('Use authenticator app instead'),
+                    ),
+                  if (error != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Text(error!,
+                          style: TextStyle(color: context.colors.danger)),
+                    ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: verifying ? null : () => Navigator.of(ctx).pop(null),
+                  child: const Text('Cancel'),
+                ),
+                FilledButton(
+                  onPressed: verifying ? null : submit,
+                  child: Text(verifying ? 'Verifying…' : 'Verify'),
+                ),
+              ],
+            );
+          },
+        ),
+      );
+    } finally {
+      codeCtrl.dispose();
     }
   }
 

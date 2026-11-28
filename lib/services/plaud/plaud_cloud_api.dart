@@ -76,6 +76,37 @@ class PlaudApiException implements Exception {
   String toString() => message;
 }
 
+/// Thrown by [PlaudCloudApi.login] when the account has two-step verification
+/// on (`status: 10001`, `msg: "MFA required"`). The UI should prompt for a
+/// 6-digit code and call [PlaudCloudApi.mfaVerifyCode] with [preToken] — or,
+/// if the user wants the email code instead of [defaultMethod] (normally
+/// `totp`), call [PlaudCloudApi.mfaSendCode] first to have Plaud email it.
+class PlaudMfaRequired implements Exception {
+  PlaudMfaRequired({
+    required this.preToken,
+    required this.availableMethods,
+    required this.defaultMethod,
+    this.emailMasked = '',
+    this.expiresIn = 0,
+  });
+
+  /// Short-lived token identifying this login attempt (~10 minutes); sent
+  /// alongside the 6-digit code to [PlaudCloudApi.mfaVerifyCode].
+  final String preToken;
+
+  /// e.g. `['totp', 'email', 'recovery_code']`.
+  final List<String> availableMethods;
+  final String defaultMethod;
+  final String emailMasked;
+  final int expiresIn;
+
+  bool get hasTotp => availableMethods.contains('totp');
+  bool get hasEmail => availableMethods.contains('email');
+
+  @override
+  String toString() => 'PlaudMfaRequired(methods: $availableMethods)';
+}
+
 /// Key material extracted from the cloud for one already-bound recorder.
 class PlaudCloudKeys {
   final String? userId;
@@ -193,6 +224,10 @@ class PlaudCloudApi {
   /// (`password_encrypted=true`, `client_id=web`) — no plaintext password. The
   /// response is **flat** (no `data` wrapper) and reports errors via `status`
   /// while still answering HTTP 200 (`status:-2` = wrong password).
+  ///
+  /// Throws [PlaudMfaRequired] (`status: 10001`) when the account has
+  /// two-step verification on; finish signing in with [mfaVerifyCode] (and
+  /// [mfaSendCode] first for the email method).
   Future<PlaudSession> login(String email, String password) async {
     final sec = await fetchSecurityConfig();
     final pub = sec['pass_pub_key'];
@@ -213,6 +248,20 @@ class PlaudCloudApi {
     );
     final d = _data(resp.data);
     final status = _int(d['status']);
+    if (status == 10001) {
+      final methods = (d['available_methods'] as List?)
+              ?.map((e) => e.toString())
+              .toList() ??
+          const <String>[];
+      throw PlaudMfaRequired(
+        preToken: _str(d['pre_token']),
+        availableMethods: methods,
+        defaultMethod:
+            _str(d['method'], fallback: methods.isNotEmpty ? methods.first : 'totp'),
+        emailMasked: _str(d['email_masked']),
+        expiresIn: _int(d['expires_in']),
+      );
+    }
     if (status != 0) {
       throw PlaudApiException(
           'Plaud login failed (status $status): ${_str(d['msg'])}');
@@ -221,7 +270,50 @@ class PlaudCloudApi {
       accessToken: _str(d['access_token']),
       refreshToken: _str(d['refresh_token']),
       tokenType: _str(d['token_type'], fallback: 'bearer'),
-      expiresIn: _int(d['expires_in']),
+      expiresIn: _int(d['ut_expires_in']),
+      userId: _str(d['uid']),
+    );
+  }
+
+  /// Email the MFA code for a login in progress (`POST /auth/mfa/send-code`,
+  /// body `{"pre_token": preToken}`) — used when the user picks "Code from
+  /// email" instead of typing a TOTP code. Returns the masked email address
+  /// and how long the code is valid for; throws [PlaudApiException] if
+  /// `cooldown_remaining` means it's too soon to resend.
+  Future<Map<String, dynamic>> mfaSendCode(String preToken) async {
+    final resp = await _dio.post<dynamic>(
+      '/auth/mfa/send-code',
+      data: <String, dynamic>{'pre_token': preToken},
+    );
+    final d = _data(resp.data);
+    final status = _int(d['status']);
+    if (status != 0) {
+      throw PlaudApiException(
+          'Plaud MFA send-code failed (status $status): ${_str(d['msg'])}');
+    }
+    return d;
+  }
+
+  /// Finish a login that required MFA (`POST /auth/mfa/verify-code`, body
+  /// `{"pre_token": preToken, "code": code}`). `code` is the 6-digit code
+  /// from the authenticator app (TOTP), the emailed code, or a backup code —
+  /// Plaud accepts whichever matches [PlaudMfaRequired.availableMethods].
+  Future<PlaudSession> mfaVerifyCode(String preToken, String code) async {
+    final resp = await _dio.post<dynamic>(
+      '/auth/mfa/verify-code',
+      data: <String, dynamic>{'pre_token': preToken, 'code': code},
+    );
+    final d = _data(resp.data);
+    final status = _int(d['status']);
+    if (status != 0) {
+      throw PlaudApiException(
+          'Plaud MFA verify-code failed (status $status): ${_str(d['msg'])}');
+    }
+    return PlaudSession(
+      accessToken: _str(d['access_token']),
+      refreshToken: _str(d['refresh_token']),
+      tokenType: _str(d['token_type'], fallback: 'bearer'),
+      expiresIn: _int(d['ut_expires_in']),
       userId: _str(d['uid']),
     );
   }
@@ -389,9 +481,21 @@ class PlaudCloudApi {
   /// bound recorder, and sign each serial so its 256-byte SN signature is
   /// available for the BLE handshake. Devices whose signature cannot be fetched
   /// are still listed (just without key material).
+  ///
+  /// Throws [PlaudMfaRequired] when the account has two-step verification on —
+  /// callers that want to handle that (rather than fail the whole sign-in)
+  /// should call [loginSecure] themselves, resolve the challenge with
+  /// [mfaVerifyCode], and finish pairing with [accountFromSession].
   Future<PlaudCloudAccount> loadAccount(String email, String password) async {
     final session = await loginSecure(email, password);
+    return accountFromSession(session);
+  }
 
+  /// The second half of [loadAccount]: given an already-established session
+  /// (from [loginSecure] or, after a two-step-verification challenge, from
+  /// [mfaVerifyCode]), fetch the shared e2ee key and pair every bound
+  /// recorder.
+  Future<PlaudCloudAccount> accountFromSession(PlaudSession session) async {
     Map<String, dynamic> e2ee = const {};
     try {
       e2ee = await e2eeGetKey(session.accessToken);
