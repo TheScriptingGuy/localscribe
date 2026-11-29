@@ -47,6 +47,10 @@ if (LOCALSCRIBE_BUILD_DIARIZE_CLI)
     target_link_libraries(localscribe_diarize PUBLIC ggml)
     # lets the LSTM kernel vectorise its dot products without -ffast-math
     target_compile_options(localscribe_diarize PRIVATE -O3 -fopenmp-simd)
+    if (NOT ANDROID AND CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|x86_64|x86")
+        # desktop test builds: same instruction set as ggml's own x86 CPU variant
+        target_compile_options(localscribe_diarize PRIVATE -mavx2 -mfma)
+    endif()
 
     add_executable(diarize_cli diarize/diarize_cli.cpp)
     target_link_libraries(diarize_cli PRIVATE localscribe_diarize)

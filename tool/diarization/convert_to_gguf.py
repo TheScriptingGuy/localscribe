@@ -41,13 +41,15 @@ KV (all required by the engine):
   pyannote.receptive_field_size (991)   pyannote.receptive_field_shift (270)
   pyannote.num_speakers (3)   pyannote.powerset_max_classes (2)
   pyannote.num_classes (7)    pyannote.num_frames (589 frames per window)
-  sincnet.kernel_size (251)   sincnet.stride (10)   sincnet.pool (3)
+  sincnet.kernel_size (251)   sincnet.kernel_padded (256)   sincnet.stride (10)
+  sincnet.pool (3)
   sincnet.channels  (u32[3]: 80, 60, 60)
   lstm.layers (4)  lstm.hidden (128)  linear.hidden (128)
 Tensors:
   sincnet.wav_norm.weight        (1,)         scale of the input InstanceNorm
   sincnet.wav_norm.bias          (1,)
-  sincnet.conv.0.weight          (80, 1, 251) SincNet filters (always f32)
+  sincnet.conv.0.weight          (80, 1, 256) SincNet filters (always f32), the
+                                 251 taps followed by 5 zero taps (see below)
   sincnet.conv.1.weight / .bias  (60, 80, 5) / (60,)
   sincnet.conv.2.weight / .bias  (60, 60, 5) / (60,)
   sincnet.norm.{0,1,2}.weight / .bias   (80,) (60,) (60,)  InstanceNorm affine
@@ -178,8 +180,13 @@ def convert_segmentation(onnx_path, out_path, fp16):
     # both branches of an `If` node in this export
     sinc = get("/sincnet/conv1d.0/Concat_2_output_0")
     assert sinc.shape == (80, 1, 251), sinc.shape
+    # Zero-pad the 251 taps to 256 at the end. The output is identical (the
+    # frame count is unchanged), but a multiple-of-8 reduction length lets
+    # ggml's SIMD matmul handle the im2col product, which is 2-4x faster.
+    sinc = np.concatenate([sinc, np.zeros((80, 1, 5), sinc.dtype)], axis=2)
     w.tensor("sincnet.conv.0.weight", sinc, matrix=False)
     a.add_uint32("sincnet.kernel_size", 251)
+    a.add_uint32("sincnet.kernel_padded", 256)
     a.add_uint32("sincnet.stride", 10)
     a.add_uint32("sincnet.pool", 3)
     a.add_array("sincnet.channels", [80, 60, 60])

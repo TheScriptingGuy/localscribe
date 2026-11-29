@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstdlib>
 #include <cstring>
 
 #include "ggml-alloc.h"
@@ -33,15 +35,48 @@ struct LstmLayer {
   LstmDir dir[2];
 };
 
-inline float sigmoidf(float x) { return 1.0f / (1.0f + std::exp(-x)); }
+// exp() for the LSTM gates: Cody-Waite range reduction plus a degree-6
+// polynomial, about 1e-7 relative error. Unlike libm's expf it vectorises,
+// and the LSTM activations (5 per hidden unit per step) otherwise dominate.
+inline float fast_expf(float x) {
+  x = x > 88.f ? 88.f : (x < -87.f ? -87.f : x);
+  const float t = x * 1.44269504088896341f;
+  const float fi = (float)(int)(t + (t >= 0.f ? 0.5f : -0.5f));
+  const float f = x - fi * 0.693359375f + fi * 2.12194440e-4f;
+  float p = 1.0f / 720.f;
+  p = p * f + 1.0f / 120.f;
+  p = p * f + 1.0f / 24.f;
+  p = p * f + 1.0f / 6.f;
+  p = p * f + 0.5f;
+  p = p * f + 1.0f;
+  p = p * f + 1.0f;
+  const int32_t bits = ((int32_t)fi + 127) << 23;
+  float scale;
+  std::memcpy(&scale, &bits, sizeof scale);
+  return p * scale;
+}
+inline float sigmoidf(float x) { return 1.0f / (1.0f + fast_expf(-x)); }
+inline float tanhf_fast(float x) { return 1.0f - 2.0f / (fast_expf(2.0f * x) + 1.0f); }
 
-// Dot product of two 128-long float vectors. The simd pragma lets the
-// compiler use a vector reduction without -ffast-math.
-inline float dot128(const float *a, const float *b) {
-  float s = 0.f;
-#pragma omp simd reduction(+ : s)
-  for (int i = 0; i < kHidden; ++i) s += a[i] * b[i];
-  return s;
+// Dot products of four weight rows with one 128-long vector. Doing four rows
+// at once gives the vectoriser four independent accumulators, which hides the
+// FMA latency (one row at a time is latency bound); the simd pragma lets it
+// vectorise the reductions without -ffast-math.
+inline void dot128x4(const float *w, const float *h, float *out) {
+  const float *w0 = w, *w1 = w + kHidden, *w2 = w + 2 * kHidden, *w3 = w + 3 * kHidden;
+  float s0 = 0.f, s1 = 0.f, s2 = 0.f, s3 = 0.f;
+#pragma omp simd reduction(+ : s0, s1, s2, s3)
+  for (int i = 0; i < kHidden; ++i) {
+    const float x = h[i];
+    s0 += w0[i] * x;
+    s1 += w1[i] * x;
+    s2 += w2[i] * x;
+    s3 += w3[i] * x;
+  }
+  out[0] = s0;
+  out[1] = s1;
+  out[2] = s2;
+  out[3] = s3;
 }
 
 // Recurrence of a bidirectional LSTM layer; the input projections W_ih x have
@@ -66,16 +101,23 @@ void lstm_op(ggml_tensor *dst, int ith, int nth, void *userdata) {
     for (int step = 0; step < T; ++step) {
       const int t = d == 0 ? step : T - 1 - step;
       const float *in = (const float *)((const char *)gx->data + (size_t)b * gx->nb[2] + (size_t)t * gx->nb[1]);
-      for (int r = 0; r < 4 * H; ++r) g[r] = in[r] + w.bias[r] + dot128(&w.w_hh[(size_t)r * H], h.data());
+      for (int r = 0; r < 4 * H; r += 4) {
+        float d[4];
+        dot128x4(&w.w_hh[(size_t)r * H], h.data(), d);
+        for (int q = 0; q < 4; ++q) g[r + q] = in[r + q] + w.bias[r + q] + d[q];
+      }
       float *out = (float *)((char *)dst->data + (size_t)b * dst->nb[2] + (size_t)t * dst->nb[1]) + d * H;
+#pragma omp simd
       for (int j = 0; j < H; ++j) {
         const float i_ = sigmoidf(g[j]);
         const float f_ = sigmoidf(g[H + j]);
-        const float g_ = std::tanh(g[2 * H + j]);
+        const float g_ = tanhf_fast(g[2 * H + j]);
         const float o_ = sigmoidf(g[3 * H + j]);
-        c[j] = f_ * c[j] + i_ * g_;
-        h[j] = o_ * std::tanh(c[j]);
-        out[j] = h[j];
+        const float cj = f_ * c[j] + i_ * g_;
+        c[j] = cj;
+        const float hj = o_ * tanhf_fast(cj);
+        h[j] = hj;
+        out[j] = hj;
       }
     }
   }
