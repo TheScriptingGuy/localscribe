@@ -20,6 +20,7 @@ import '../services/ble/plaud_crypto.dart';
 import '../services/ble/plaud_device.dart';
 import '../services/ble/plaud_import.dart';
 import '../services/library/recording_store.dart';
+import '../services/plaud/plaud_auth.dart';
 import '../services/plaud/plaud_cloud_api.dart';
 import 'plaud_import_screen.dart';
 import 'theme.dart';
@@ -121,6 +122,7 @@ class _PlaudDevicesScreenState extends State<PlaudDevicesScreen> {
         email: email,
         accessToken: acc.accessToken,
         refreshToken: acc.refreshToken,
+        tokenExpiry: acc.tokenExpiry,
         rsaPrivateKeyPem: pem,
         devices: devs,
       ));
@@ -301,19 +303,23 @@ class _PlaudDevicesScreenState extends State<PlaudDevicesScreen> {
   }
 
   Future<void> _syncCloud(PlaudAccount account) async {
-    final token = account.accessToken;
-    if (token == null || token.isEmpty) {
+    if ((account.accessToken ?? '').isEmpty &&
+        (account.refreshToken ?? '').isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Sign in to Plaud first.')));
       return;
     }
+    // Renews the day-long access token (and retries once on a rejected one)
+    // using the refresh token, so cloud sync keeps working without a new
+    // password and MFA code.
+    final auth = PlaudAuth(save: context.read<PlaudCredentials>().save);
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
       final api = PlaudCloudApi(baseUrl: account.apiBase);
-      final recs = await api.listRecordings(token);
+      final recs = await auth.run(account, (t) => api.listRecordings(t));
       // Newest first (start at the most recent recording).
       recs.sort((a, b) => b.startTimeMs.compareTo(a.startTimeMs));
       if (!mounted) return;
@@ -331,8 +337,13 @@ class _PlaudDevicesScreenState extends State<PlaudDevicesScreen> {
       String? firstError;
       for (final r in todo) {
         try {
-          await _importCloudRecording(account, api, dio, store, tmp, r);
+          await _importCloudRecording(account, auth, api, dio, store, tmp, r);
           saved++;
+        } on PlaudSessionExpired catch (e) {
+          // No point trying the remaining files with a dead sign-in.
+          failed++;
+          firstError ??= '$e';
+          break;
         } catch (e) {
           failed++;
           firstError ??= '$e';
@@ -359,12 +370,13 @@ class _PlaudDevicesScreenState extends State<PlaudDevicesScreen> {
   /// Downloads one cloud recording of [account] and adds it to the library.
   Future<void> _importCloudRecording(
       PlaudAccount account,
+      PlaudAuth auth,
       PlaudCloudApi api,
       Dio dio,
       RecordingStore store,
       Directory tmp,
       PlaudCloudRecording r) async {
-    final url = await api.getTempUrl(account.accessToken ?? '', r.id);
+    final url = await auth.run(account, (t) => api.getTempUrl(t, r.id));
     final resp = await dio.get<List<int>>(url,
         options: Options(responseType: ResponseType.bytes));
     final bytes = Uint8List.fromList(resp.data!);

@@ -55,6 +55,7 @@ class PlaudSession {
   final String accessToken;
   final String refreshToken;
   final String tokenType;
+  /// Lifetime of the access token in seconds (`ut_expires_in`); 0 if unknown.
   final int expiresIn;
   final String userId;
 
@@ -65,16 +66,41 @@ class PlaudSession {
     this.expiresIn = 0,
     this.userId = '',
   });
+
+  /// When the access token stops working, counted from [now]; null if the
+  /// response gave no lifetime.
+  DateTime? expiryFrom(DateTime now) =>
+      expiresIn > 0 ? now.add(Duration(seconds: expiresIn)) : null;
 }
 
 /// The Plaud API reports errors in the response body (`status`/`code` != 0)
 /// while still returning HTTP 200, so this surfaces those as a real exception.
 class PlaudApiException implements Exception {
-  PlaudApiException(this.message);
+  PlaudApiException(this.message, {this.status});
   final String message;
+
+  /// The `status` the API answered with, when the error came from one.
+  final int? status;
+
+  /// True when the API rejected the access token (so a refresh may fix it).
+  /// The exact status Plaud uses for an expired token has not been captured;
+  /// this matches 401 / -401 and messages about an invalid or expired token.
+  bool get isAuthFailure =>
+      status == 401 ||
+      status == -401 ||
+      RegExp(r'unauthori[sz]ed|(invalid|expired).{0,20}token|token.{0,20}(invalid|expired)',
+              caseSensitive: false)
+          .hasMatch(message);
+
   @override
   String toString() => message;
 }
+
+/// True when [e] means the access token was rejected: HTTP 401, or a
+/// [PlaudApiException] that [PlaudApiException.isAuthFailure].
+bool isPlaudAuthFailure(Object e) =>
+    (e is DioException && e.response?.statusCode == 401) ||
+    (e is PlaudApiException && e.isAuthFailure);
 
 /// Thrown by [PlaudCloudApi.login] when the account has two-step verification
 /// on (`status: 10001`, `msg: "MFA required"`). The UI should prompt for a
@@ -167,10 +193,14 @@ class PlaudCloudAccount {
   final List<PlaudAccountDevice> devices;
   final Map<String, Uint8List> deviceKeys; // serial -> 256-byte SN signature
 
+  /// When [accessToken] stops working; null if the sign-in gave no lifetime.
+  final DateTime? tokenExpiry;
+
   PlaudCloudAccount({
     this.userId,
     this.accessToken,
     this.refreshToken,
+    this.tokenExpiry,
     this.privateKeyPem,
     this.publicKeyPem,
     this.devices = const [],
@@ -329,17 +359,35 @@ class PlaudCloudApi {
       login(email, password);
 
   /// Refresh the access token.
+  ///
+  /// The response shape has not been captured yet. Login answers with
+  /// `ut_expires_in` (access token lifetime), so that is read first, falling
+  /// back to `expires_in`. The old refresh token is kept if no new one comes
+  /// back.
   Future<PlaudSession> refresh(String refreshToken) async {
     final resp = await _dio.post<dynamic>(
       '/auth/refresh-access-token',
       data: <String, dynamic>{'refresh_token': refreshToken},
     );
     final d = _data(resp.data);
+    final status = _int(d['status']);
+    if (status != 0) {
+      throw PlaudApiException(
+          'Plaud token refresh failed (status $status): ${_str(d['msg'])}',
+          status: status);
+    }
+    final access = _str(d['access_token']);
+    if (access.isEmpty) {
+      throw PlaudApiException('Plaud token refresh returned no access token');
+    }
+    final ut = _int(d['ut_expires_in']);
+    final newRefresh = _str(d['refresh_token']);
     return PlaudSession(
-      accessToken: _str(d['access_token']),
-      refreshToken: _str(d['refresh_token'], fallback: refreshToken),
+      accessToken: access,
+      refreshToken: newRefresh.isEmpty ? refreshToken : newRefresh,
       tokenType: _str(d['token_type'], fallback: 'bearer'),
-      expiresIn: _int(d['expires_in']),
+      expiresIn: ut > 0 ? ut : _int(d['expires_in']),
+      userId: _str(d['uid']),
     );
   }
 
@@ -392,7 +440,8 @@ class PlaudCloudApi {
         final status = _int(d['status']);
         if (status != 0) {
           throw PlaudApiException(
-              'Plaud device list failed (status $status): ${_str(d['msg'])}');
+              'Plaud device list failed (status $status): ${_str(d['msg'])}',
+              status: status);
         }
         final list = d['data_devices'];
         if (list is! List) {
@@ -415,6 +464,8 @@ class PlaudCloudApi {
         }
         return out;
       } catch (e) {
+        // A rejected token will fail on the other path too; let the caller refresh.
+        if (isPlaudAuthFailure(e)) rethrow;
         lastErr = e;
       }
     }
@@ -436,7 +487,8 @@ class PlaudCloudApi {
     final status = _int(d['status']);
     if (status != 0) {
       throw PlaudApiException(
-          'Plaud file list failed (status $status): ${_str(d['msg'])}');
+          'Plaud file list failed (status $status): ${_str(d['msg'])}',
+          status: status);
     }
     final list = d['data_file_list'];
     if (list is! List) return const [];
@@ -471,7 +523,8 @@ class PlaudCloudApi {
     final status = _int(d['status']);
     if (status != 0) {
       throw PlaudApiException(
-          'Plaud temp-url failed (status $status): ${_str(d['msg'])}');
+          'Plaud temp-url failed (status $status): ${_str(d['msg'])}',
+          status: status);
     }
     final url = _str(d['temp_url_opus']);
     return url.isNotEmpty ? url : _str(d['temp_url']);
@@ -521,6 +574,7 @@ class PlaudCloudApi {
       userId: session.userId.isNotEmpty ? session.userId : null,
       accessToken: session.accessToken,
       refreshToken: session.refreshToken.isEmpty ? null : session.refreshToken,
+      tokenExpiry: session.expiryFrom(DateTime.now()),
       privateKeyPem:
           _b64Pem(e2ee, const ['private_key_base64', 'private_key', 'user_key']),
       publicKeyPem: _b64Pem(e2ee, const ['public_key_base64', 'public_key']),

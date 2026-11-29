@@ -39,6 +39,10 @@ class PlaudAccount {
   String? accessToken;
   String? refreshToken;
 
+  /// When [accessToken] stops working; null for accounts saved before this was
+  /// tracked (they are refreshed on first use).
+  DateTime? tokenExpiry;
+
   /// API host for this account's region; null means the default.
   String? apiBase;
   String? rsaPrivateKeyPem;
@@ -49,6 +53,7 @@ class PlaudAccount {
     this.email = '',
     this.accessToken,
     this.refreshToken,
+    this.tokenExpiry,
     this.apiBase,
     this.rsaPrivateKeyPem,
     List<PlaudDeviceCred>? devices,
@@ -65,6 +70,8 @@ class PlaudAccount {
         if (email.isNotEmpty) 'email': email,
         'accessToken': accessToken,
         if (refreshToken != null) 'refreshToken': refreshToken,
+        if (tokenExpiry != null)
+          'tokenExpiry': tokenExpiry!.toUtc().toIso8601String(),
         if (apiBase != null) 'apiBase': apiBase,
         'rsaPrivateKeyPem': rsaPrivateKeyPem,
         'devices': devices.map((d) => d.toJson()).toList(),
@@ -75,6 +82,7 @@ class PlaudAccount {
         email: (j['email'] as String?) ?? '',
         accessToken: j['accessToken'] as String?,
         refreshToken: j['refreshToken'] as String?,
+        tokenExpiry: _parseTime(j['tokenExpiry']),
         apiBase: j['apiBase'] as String?,
         rsaPrivateKeyPem: j['rsaPrivateKeyPem'] as String?,
         devices: ((j['devices'] as List?) ?? const [])
@@ -213,4 +221,12 @@ Uint8List _unhex(String s) {
     out[i] = int.parse(clean.substring(i * 2, i * 2 + 2), radix: 16);
   }
   return out;
+}
+
+/// Reads a stored time written as an ISO-8601 string or as epoch milliseconds;
+/// null if absent or unreadable (files from before it was stored).
+DateTime? _parseTime(Object? v) {
+  if (v is String) return DateTime.tryParse(v);
+  if (v is num) return DateTime.fromMillisecondsSinceEpoch(v.toInt());
+  return null;
 }

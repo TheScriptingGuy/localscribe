@@ -120,4 +120,38 @@ void main() {
       expect(old.toJson().containsKey('plaudSerial'), isFalse);
     });
   });
+
+  group('PlaudAccount.tokenExpiry', () {
+    test('round-trips through JSON as an ISO-8601 time', () {
+      final exp = DateTime.utc(2026, 11, 30, 8, 30);
+      final a = PlaudAccount(userId: 'u1', accessToken: 'at', tokenExpiry: exp);
+      final j = a.toJson();
+      expect(j['tokenExpiry'], '2026-11-30T08:30:00.000Z');
+      final back = PlaudAccount.fromJson(j);
+      expect(back.tokenExpiry, exp);
+    });
+
+    test('is left out of the JSON when unknown', () {
+      expect(PlaudAccount(userId: 'u1').toJson().containsKey('tokenExpiry'),
+          isFalse);
+    });
+
+    test('loads an old file without it as null', () {
+      final accounts = PlaudCredentials.parseAccounts({
+        'version': 2,
+        'accounts': [
+          {'userId': 'u1', 'accessToken': 'tok', 'devices': []},
+        ],
+      });
+      expect(accounts.single.tokenExpiry, isNull);
+    });
+
+    test('reads epoch milliseconds and ignores junk', () {
+      final ms = DateTime.utc(2026, 11, 30).millisecondsSinceEpoch;
+      final fromMs = PlaudAccount.fromJson({'userId': 'u', 'tokenExpiry': ms});
+      expect(fromMs.tokenExpiry!.millisecondsSinceEpoch, ms);
+      final junk = PlaudAccount.fromJson({'userId': 'u', 'tokenExpiry': 'nope'});
+      expect(junk.tokenExpiry, isNull);
+    });
+  });
 }

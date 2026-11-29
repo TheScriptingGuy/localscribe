@@ -328,4 +328,65 @@ void main() {
     expect(acc.deviceKeys, contains('88831804767178688B'));
     expect(acc.deviceKeys['88831804767178688B'], hasLength(256));
   });
+
+  test('refresh() reads ut_expires_in and keeps the old refresh token when '
+      'none comes back', () async {
+    final adapter = _FakeAdapter((o) async {
+      return {
+        'status': 0,
+        'access_token': 'AT2',
+        'ut_expires_in': 86400,
+      };
+    });
+    final api = PlaudCloudApi(
+        dio: Dio(BaseOptions(baseUrl: 'https://example.com'))
+          ..httpClientAdapter = adapter);
+
+    final session = await api.refresh('RT-old');
+
+    final req = adapter.seen.single;
+    expect(req.path, '/auth/refresh-access-token');
+    expect(req.data, {'refresh_token': 'RT-old'});
+    expect(session.accessToken, 'AT2');
+    expect(session.refreshToken, 'RT-old');
+    expect(session.expiresIn, 86400);
+    final now = DateTime.utc(2026, 11, 29);
+    expect(session.expiryFrom(now), now.add(const Duration(days: 1)));
+  });
+
+  test('refresh() falls back to expires_in and takes a new refresh token',
+      () async {
+    final adapter = _FakeAdapter((o) async {
+      return {
+        'status': 0,
+        'access_token': 'AT3',
+        'refresh_token': 'RT-new',
+        'expires_in': 3600,
+      };
+    });
+    final api = PlaudCloudApi(
+        dio: Dio(BaseOptions(baseUrl: 'https://example.com'))
+          ..httpClientAdapter = adapter);
+
+    final session = await api.refresh('RT-old');
+
+    expect(session.refreshToken, 'RT-new');
+    expect(session.expiresIn, 3600);
+  });
+
+  test('refresh() throws when Plaud rejects the refresh token', () async {
+    final adapter = _FakeAdapter((o) async {
+      return {'status': -2, 'msg': 'refresh token invalid'};
+    });
+    final api = PlaudCloudApi(
+        dio: Dio(BaseOptions(baseUrl: 'https://example.com'))
+          ..httpClientAdapter = adapter);
+
+    expect(() => api.refresh('RT-old'), throwsA(isA<PlaudApiException>()));
+  });
+
+  test('a session without a lifetime has no expiry', () {
+    final s = PlaudSession(accessToken: 'a', refreshToken: 'r');
+    expect(s.expiryFrom(DateTime.utc(2026)), isNull);
+  });
 }
