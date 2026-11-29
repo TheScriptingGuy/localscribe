@@ -1,15 +1,17 @@
 # LocalScribe
 
 A **local-first** voice-recording → transcription → AI-notes app for Android,
-inspired by the Plaud Note app's feature set but **talking to no Plaud servers**.
+inspired by the Plaud Note app's feature set. It needs **no Plaud account**;
+Plaud's servers are only contacted if you choose to set up a Plaud recorder
+(see *Plaud recorder* below).
 All processing happens either **on-device** or against an **AI API URL you
 configure** (OpenAI / Anthropic / Whisper-compatible).
 
 This project is a clean-room **reimplementation from protocol knowledge**, not a
 copy of Plaud's code. Interoperability research on the author's own device
-informs two things only: the default note **templates** (their section/outline
-schemas) and the optional **Plaud BLE device** integration (GATT layout + crypto
-construction).
+informs the optional **Plaud BLE device** integration only (GATT layout, crypto
+construction and the recording container). The bundled note templates are
+LocalScribe's own.
 
 > **Disclaimer — study project, not affiliated with Plaud**
 >
@@ -18,9 +20,24 @@ construction).
 > Plaud Inc. or any of its subsidiaries. "Plaud" and "Plaud Note" are
 > trademarks of their respective owners and are used here only to describe
 > compatibility (nominative use). This project contains no Plaud source code,
-> binaries, assets, or credentials, and it does not connect to Plaud servers.
+> binaries, assets, or credentials. It only connects to Plaud servers when you
+> set up a Plaud recorder and sign in with your own Plaud account (see below).
 > Use it only with devices and accounts you own, and at your own risk; it is
 > provided "as is" without warranty of any kind (see `LICENSE`).
+
+## Ways to use it
+
+LocalScribe works at three levels; pick the one that suits you, and change
+your mind at any time.
+
+| | What you use | Network |
+|---|---|---|
+| **Fully local** | Phone-mic recording or imported audio, `whisper.cpp` transcription, `sherpa-onnx` speaker recognition, `llama.cpp` notes | None. The app needs no account, and models are the only thing it downloads (once, from Hugging Face, when you choose one). |
+| **Local + your own AI server** | The same, but transcription, speakers or notes run on a server you host or an API you configure | Only to the exact URL you enter |
+| **With a Plaud recorder** | Everything above, plus recordings captured and synced from a Plaud Note over Bluetooth | Plaud's servers are contacted once to set up (see below); after that, Bluetooth only |
+
+Nothing in the first two rows touches Plaud, and a Plaud recorder is never
+required.
 
 ## What it does
 
@@ -127,12 +144,72 @@ vLLM, LocalAI, OpenRouter, Groq — just change the base URL.
 
 ### Templates → prompts
 
-Plaud ships template **metadata** (name, description, and an `outline` of the
-sections to produce); the actual LLM prompt is server-side and never shipped. So
-LocalScribe stores the same `outline`/section schema and **synthesizes the LLM
-prompt locally** from it (see `services/templates/prompt_builder.dart`). Default
-templates live in `assets/templates/`; `meeting_minutes.json` uses the outline
-recovered verbatim, the rest are reconstructed from their published descriptions.
+A template is a name, a description and an `outline` of the sections to
+produce; LocalScribe **synthesizes the LLM prompt locally** from it (see
+`services/templates/prompt_builder.dart`). The bundled templates in
+`assets/templates/` are original LocalScribe templates.
+
+## Plaud recorder (optional)
+
+### Why is there any cloud interaction at all?
+
+A Plaud recorder only talks to a phone that holds its **key**, and that key
+is not on the recorder or in this app: it lives in the owner's Plaud account.
+The recorder checks the key on every Bluetooth connection, so without it
+nothing else works: not syncing, and not starting a recording. LocalScribe
+therefore signs in to Plaud's servers **once, with your own account**, and
+fetches only what it needs to be your recorder's second phone: the key and
+the list of your recorders. That is the only reason the Plaud cloud is
+involved, and it happens only when you choose *Plaud devices → Sign in*.
+
+What happens afterwards depends on how you want to work:
+
+- **Bluetooth only (default for syncing and recording).** Recordings are
+  pulled from the recorder, and recording is started, paused and stopped,
+  over Bluetooth. Nothing more goes to Plaud, and nothing is uploaded.
+- **Plaud cloud download (optional).** If your recordings are already in your
+  Plaud cloud (for example because the Plaud app synced them), LocalScribe
+  can list and download them with the same sign-in, which is faster than
+  Bluetooth for long recordings. It only downloads, and only when you start
+  it.
+- **Without the Plaud cloud.** The recorder accepts a key that LocalScribe
+  generates itself, so the Plaud account is not needed for the Bluetooth
+  connection (verified against a real recorder; see
+  `findings/plaud-fresh-enroll-verified.md`). Trade-off: the recorder is then
+  tied to LocalScribe's key instead of your Plaud account's, so you can no
+  longer use it in the regular Plaud app. Today the setup screen still signs
+  in to fetch the key, and the recorder's own public key has to be supplied
+  once; a fully cloud-free setup screen is not built yet.
+- **Never set up a recorder.** The app never contacts Plaud.
+
+Everything after the download (transcription, speaker recognition, notes)
+runs locally or on the server you configured, exactly as for any other
+recording; Plaud's own AI is not used.
+
+## Related projects
+
+Other open-source Android apps that run speech recognition on the phone with
+`whisper.cpp`:
+
+- [Notes Tech](https://f-droid.org/packages/com.filestech.notes_tech/): encrypted
+  Markdown notes with no Internet permission and on-device voice dictation.
+  LocalScribe covers different ground (long recordings, speaker recognition,
+  AI notes from templates, Plaud recorder support), but if you only want
+  private notes with local dictation, it is worth a look.
+
+## Install
+
+- **F-Droid repository:** open https://thescriptingguy.github.io/localscribe/ on
+  the phone and tap *Add to F-Droid*, or add
+  `https://thescriptingguy.github.io/localscribe/repo?fingerprint=D30B86E5C958166DD741DE3D386073EBA6709222F839376657614A281DDB63DF`
+  in F-Droid (Settings > Repositories). New versions appear there when a
+  `v*` tag is pushed.
+- **APK:** each CI run uploads the `localscribe-apk` artifact (see below).
+
+The F-Droid build of LocalScribe (built by F-Droid itself) leaves out
+on-device speaker recognition: `sherpa-onnx` ships prebuilt onnxruntime
+libraries, which F-Droid does not allow. `tool/fdroid/prepare.sh` makes that
+variant; the remote speaker API still works there.
 
 ## Build (cloud CI)
 
