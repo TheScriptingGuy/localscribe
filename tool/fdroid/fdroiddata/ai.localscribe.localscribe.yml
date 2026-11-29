@@ -18,7 +18,7 @@ Repo: https://github.com/TheScriptingGuy/localscribe.git
 Builds:
   - versionName: 0.2.1
     versionCode: 2003
-    commit: c4b52bcbf715758180e178132cfb93617e80c99e
+    commit: v0.2.1
     submodules: true
     output: build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
     srclibs:
@@ -49,7 +49,7 @@ Builds:
 
   - versionName: 0.2.1
     versionCode: 4003
-    commit: c4b52bcbf715758180e178132cfb93617e80c99e
+    commit: v0.2.1
     submodules: true
     output: build/app/outputs/flutter-apk/app-x86_64-release.apk
     srclibs:
@@ -78,8 +78,8 @@ Builds:
         --build-number=3
     ndk: r28c
 
-AutoUpdateMode: None
-UpdateCheckMode: None
+AutoUpdateMode: Version
+UpdateCheckMode: Tags ^v[0-9.]+$
 VercodeOperation:
   - 2000 + %c
   - 4000 + %c
