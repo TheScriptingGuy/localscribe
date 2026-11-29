@@ -220,3 +220,10 @@ class PlaudFileAssembler {
     return b.toBytes();
   }
 }
+
+/// How much of a file has arrived, as a fraction in 0..1 of its known size.
+/// Null (indeterminate) when the size is unknown or zero.
+double? plaudProgressFraction(int received, int? total) {
+  if (total == null || total <= 0) return null;
+  return (received / total).clamp(0.0, 1.0).toDouble();
+}

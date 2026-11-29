@@ -136,13 +136,16 @@ class PlaudWifiLink {
 
   /// Downloads `[0, size)` of [session] (a file id). The recorder streams
   /// type-13 chunks; a gap or a stall re-requests from the first missing byte,
-  /// as the Plaud app does. Returns null if it could not finish.
+  /// as the Plaud app does. Returns null if it could not finish, or if
+  /// [cancelled] turned true (checked every second and between attempts).
   Future<Uint8List?> download(int session, int size,
-      {void Function(int received)? onProgress}) async {
+      {void Function(int received)? onProgress,
+      bool Function()? cancelled}) async {
     final buf = Uint8List(size);
     var have = 0;
     var attempts = 0;
-    while (have < size && attempts < 6 && connected) {
+    bool stop() => cancelled?.call() ?? false;
+    while (have < size && attempts < 6 && connected && !stop()) {
       attempts++;
       final done = Completer<bool>();
       var last = DateTime.now();
@@ -174,6 +177,10 @@ class PlaudWifiLink {
         }
       });
       final stall = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (stop() && !done.isCompleted) {
+          done.complete(false);
+          return;
+        }
         if (DateTime.now().difference(last).inSeconds >= 6 &&
             !done.isCompleted) {
           log('wifi: stalled at $have/$size');

@@ -32,6 +32,14 @@ class PlaudDownload {
   PlaudDownload(this.fileId, this.bytes);
 }
 
+/// Thrown inside [PlaudDeviceSession.sync] when the user cancels; handled
+/// there, never shown as an error.
+class PlaudSyncCancelled implements Exception {
+  const PlaudSyncCancelled();
+  @override
+  String toString() => 'sync cancelled';
+}
+
 /// A recording made live on the recorder: container bytes and the times
 /// (ms from start) the recorder's button marked highlights.
 class PlaudLiveRecording extends PlaudDownload {
@@ -49,9 +57,30 @@ class PlaudDeviceSession extends ChangeNotifier {
 
   PlaudStatus status = PlaudStatus.idle;
   String message = '';
-  double progress = 0; // 0..1 for the active download
+  /// Fraction (0..1) of the current file received; null while it is not known
+  /// (no size reported, or nothing is downloading).
+  double? progress;
+
+  /// 1-based position of the file being downloaded, out of [fileCount] files
+  /// to sync, and its recorder file id (its start time, unix seconds).
+  int fileIndex = 0;
+  int fileCount = 0;
+  int? currentFileId;
+
+  /// Recordings handed to `onFile` and kept, and files that could not be
+  /// downloaded or saved, in the current/last [sync].
+  int savedCount = 0;
+  int failedCount = 0;
+
   final List<String> log = [];
-  final List<PlaudDownload> downloads = [];
+
+  bool _syncing = false;
+  bool _cancelled = false;
+  bool _disposeAfterSync = false;
+  Completer<void> _cancelSignal = Completer<void>();
+
+  /// True once [cancel] was called for the running sync.
+  bool get cancelRequested => _cancelled;
 
   StreamSubscription<DiscoveredDevice>? _scanSub;
   StreamSubscription<ConnectionStateUpdate>? _connSub;
@@ -85,14 +114,30 @@ class PlaudDeviceSession extends ChangeNotifier {
   /// With [fast], the recordings come over the recorder's own WiFi access
   /// point ("fast transfer") instead of BLE; the list and setup stay on BLE.
   /// If WiFi can't be brought up the sync carries on over BLE.
+  ///
+  /// Each recording is handed to [onFile] (which saves it to the library) as
+  /// soon as it has fully arrived, so a dropped connection or a [cancel] keeps
+  /// everything finished so far; a partly received file is discarded. A file
+  /// whose [onFile] throws is counted in [failedCount] and the sync goes on.
   Future<void> sync(PlaudAccount cred, PlaudDeviceCred dev,
-      {Set<int> skip = const {}, bool fast = false}) async {
-    downloads.clear();
+      {Set<int> skip = const {},
+      bool fast = false,
+      required Future<void> Function(PlaudDownload d) onFile}) async {
+    _syncing = true;
+    _cancelled = false;
+    _cancelSignal = Completer<void>();
+    savedCount = failedCount = fileIndex = fileCount = 0;
+    currentFileId = null;
+    progress = null;
     PlaudWifiLink? wifi;
     PlaudCommands? cmds;
     try {
       cmds = await _open(cred, dev);
+      _throwIfCancelled();
       final todo = await _listToSync(cmds, skip);
+      fileCount = todo.length;
+      notifyListeners();
+      _throwIfCancelled();
       if (fast && todo.isNotEmpty) {
         try {
           wifi = await _openWifi(cmds, cred);
@@ -107,33 +152,96 @@ class PlaudDeviceSession extends ChangeNotifier {
           }
         }
       }
-      for (final e in todo) {
+      _throwIfCancelled();
+      for (var i = 0; i < todo.length; i++) {
+        _throwIfCancelled();
+        final e = todo[i];
+        fileIndex = i + 1;
+        currentFileId = e.fileId;
+        progress = plaudProgressFraction(0, e.size);
         Uint8List? bytes;
         final link = wifi;
         if (link != null && link.connected) {
           _set(PlaudStatus.syncing,
               'Downloading ${e.fileId.toRadixString(16)} over WiFi…');
-          progress = 0;
-          bytes = await link.download(e.fileId, e.size, onProgress: (n) {
-            final p = n / e.size;
-            if (p - progress >= 0.01 || n >= e.size) {
-              progress = p;
-              notifyListeners();
-            }
-          });
+          bytes = await link.download(e.fileId, e.size,
+              cancelled: () => _cancelled,
+              onProgress: (n) => _reportProgress(n, e.size));
+          // A cancelled download comes back incomplete: drop it, don't fall
+          // back to BLE.
+          _throwIfCancelled();
         }
         bytes ??= await _download(cmds, e.fileId, e.size);
-        if (bytes != null) downloads.add(PlaudDownload(e.fileId, bytes));
+        if (bytes == null) {
+          failedCount++;
+          continue;
+        }
+        // Hand the finished file over now rather than at the end, so it
+        // survives a dropped connection or a cancel on a later file.
+        try {
+          await onFile(PlaudDownload(e.fileId, bytes));
+          savedCount++;
+        } catch (err) {
+          failedCount++;
+          _log('could not save ${e.fileId.toRadixString(16)}: $err');
+        }
       }
-      _set(PlaudStatus.done, 'Synced ${downloads.length} recording(s)');
+      _set(
+          PlaudStatus.done,
+          'Synced $savedCount recording(s)'
+          '${failedCount > 0 ? ', $failedCount failed' : ''}');
+    } on PlaudSyncCancelled {
+      _log('sync cancelled');
+      _set(PlaudStatus.idle, 'Cancelled. $savedCount recording(s) saved.');
     } catch (e) {
       _log('ERROR $e');
       _set(PlaudStatus.error, '$e');
     } finally {
-      if (wifi != null) {
-        await _closeWifi(cmds, wifi, cred: cred, dev: dev);
+      progress = null;
+      try {
+        if (wifi != null) {
+          await _closeWifi(cmds, wifi, cred: cred, dev: dev);
+        }
+      } catch (e) {
+        _log('close wifi failed: $e');
       }
       await _cleanup();
+      _syncing = false;
+      if (_disposeAfterSync) _disposeNow();
+    }
+  }
+
+  /// Stops the running [sync] as soon as it can: between files, and inside a
+  /// download. It then closes the WiFi link / the recorder's access point and
+  /// the BLE connection the normal way. A file that is part-way in is dropped;
+  /// files already saved stay. Does nothing when no sync is running.
+  void cancel() {
+    if (!_syncing || _cancelled) return;
+    _cancelled = true;
+    if (!_cancelSignal.isCompleted) _cancelSignal.complete();
+    _log('cancel requested');
+    notifyListeners();
+  }
+
+  void _throwIfCancelled() {
+    if (_cancelled) throw const PlaudSyncCancelled();
+  }
+
+  /// Updates [progress] for the file being downloaded, telling listeners
+  /// only about 1% steps (the BLE path delivers ~50 frames a second).
+  void _reportProgress(int received, int total) {
+    final p = plaudProgressFraction(received, total);
+    final last = progress;
+    if (p == null) {
+      if (last != null) {
+        progress = null;
+        notifyListeners();
+      }
+      return;
+    }
+    if (last == null || p - last >= 0.01 || (p >= 1 && last < 1)) {
+      progress = p;
+      notifyListeners();
     }
   }
 
@@ -875,8 +983,7 @@ class PlaudDeviceSession extends ChangeNotifier {
         // treated as real content.
         if (f.offset < totalSize) {
           asm.add(f);
-          progress = (asm.bytesReceived % 1000000) / 1000000;
-          if (asm.bytesReceived % 8000 < 90) notifyListeners();
+          _reportProgress(asm.bytesReceived, totalSize);
           bumpIdleTimer();
           if (asm.bytesReceived >= totalSize && !done.isCompleted) {
             done.complete();
@@ -915,10 +1022,13 @@ class PlaudDeviceSession extends ChangeNotifier {
     bumpIdleTimer();
     await _sendCmd(
         cmds, 0x1c, [..._le32(fileId), ..._le32(0), ..._le32(totalSize)]);
-    await done.future.timeout(const Duration(minutes: 10), onTimeout: () {});
+    // A cancel wakes this wait too; the part-received file is then dropped.
+    await Future.any([done.future, _cancelSignal.future])
+        .timeout(const Duration(minutes: 10), onTimeout: () {});
     idleTimer?.cancel();
 
     await sub.cancel();
+    _throwIfCancelled();
     final bytes = asm.assemble();
     if (bytes.isEmpty) return null;
     _log('downloaded ${fileId.toRadixString(16)}: ${bytes.length}B '
@@ -959,8 +1069,21 @@ class PlaudDeviceSession extends ChangeNotifier {
     return sb.toString();
   }
 
+  /// If a [sync] is still running it is cancelled and the session is disposed
+  /// once it has closed the recorder's link, so leaving the screen mid-sync
+  /// doesn't leave the recorder's WiFi access point on.
   @override
   void dispose() {
+    if (_syncing) {
+      _disposeAfterSync = true;
+      cancel();
+      return;
+    }
+    _disposeNow();
+  }
+
+  void _disposeNow() {
+    _disposeAfterSync = false;
     _endLive();
     _cleanup();
     _frames.close();

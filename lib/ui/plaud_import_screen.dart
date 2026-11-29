@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
 
@@ -25,10 +26,11 @@ class _PlaudImportScreenState extends State<PlaudImportScreen> {
   final _session = PlaudDeviceSession();
   bool _running = false;
   bool _fast = true;
-  int _saved = 0;
 
   @override
   void dispose() {
+    // Mid-sync this cancels and lets the session close the recorder's link
+    // before it disposes itself; recordings already saved stay in the library.
     _session.dispose();
     super.dispose();
   }
@@ -54,26 +56,22 @@ class _PlaudImportScreenState extends State<PlaudImportScreen> {
           content: Text('Bluetooth/Location permission is required')));
       return;
     }
-    setState(() {
-      _running = true;
-      _saved = 0;
-    });
+    setState(() => _running = true);
     final store = context.read<RecordingStore>();
     final have = store.deviceFileIdsFor(dev.serial);
-    await _session.sync(cred, dev, skip: have, fast: _fast);
-    if (!mounted) return;
-    // Persist whatever came down: unmask the Opus, wrap it in Ogg so the
-    // normal decode -> transcribe path works, and keep the recorder's
-    // highlight marks.
     final pem = cred.rsaPrivateKeyPem;
     final priv = (pem == null || pem.isEmpty)
         ? null
         : PlaudCrypto.privateKeyFromPem(pem);
-    for (final d in _session.downloads) {
+    // Each file is saved the moment it has fully arrived: unmask the Opus,
+    // wrap it in Ogg so the normal decode -> transcribe path works, and keep
+    // the recorder's highlight marks. A dropped connection or a Cancel then
+    // keeps what is already in the library.
+    await _session.sync(cred, dev, skip: have, fast: _fast, onFile: (d) async {
+      if (store.deviceFileIdsFor(dev.serial).contains(d.fileId)) return;
       await addPlaudRecording(store, priv, d,
           serial: dev.serial, accountId: cred.userId);
-      _saved++;
-    }
+    });
     if (!mounted) return;
     setState(() => _running = false);
   }
@@ -156,11 +154,20 @@ class _PlaudImportScreenState extends State<PlaudImportScreen> {
               onChanged: _running ? null : (v) => setState(() => _fast = v),
             ),
             const SizedBox(height: 8),
-            FilledButton.icon(
-              onPressed: _running ? null : () => _sync(account, dev),
-              icon: const Icon(Icons.bluetooth_searching),
-              label: Text(_running ? 'Syncing…' : 'Connect & sync'),
-            ),
+            if (_running)
+              OutlinedButton.icon(
+                onPressed:
+                    _session.cancelRequested ? null : _session.cancel,
+                icon: const Icon(Icons.close),
+                label:
+                    Text(_session.cancelRequested ? 'Cancelling…' : 'Cancel'),
+              )
+            else
+              FilledButton.icon(
+                onPressed: () => _sync(account, dev),
+                icon: const Icon(Icons.bluetooth_searching),
+                label: const Text('Connect & sync'),
+              ),
             const SizedBox(height: 16),
             Row(children: [
               Text(_statusLabel(_session.status),
@@ -169,15 +176,22 @@ class _PlaudImportScreenState extends State<PlaudImportScreen> {
               Expanded(child: Text(_session.message,
                   style: TextStyle(color: context.colors.muted))),
             ]),
-            if (_session.status == PlaudStatus.syncing && _session.progress > 0)
+            if (_running &&
+                _session.status == PlaudStatus.syncing &&
+                _session.fileIndex > 0) ...[
+              const SizedBox(height: 8),
+              Text(_fileLabel(), style: const TextStyle(fontSize: 13)),
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 8),
+                // A null value shows the indeterminate animation (size unknown).
                 child: LinearProgressIndicator(value: _session.progress),
               ),
-            if (_saved > 0)
+            ],
+            if (_session.savedCount > 0)
               Padding(
                 padding: const EdgeInsets.only(top: 8),
-                child: Text('Saved $_saved recording(s) to the library.'),
+                child: Text(
+                    'Saved ${_session.savedCount} recording(s) to the library.'),
               ),
             const SizedBox(height: 16),
             const Text('Log', style: TextStyle(fontWeight: FontWeight.w700)),
@@ -198,6 +212,19 @@ class _PlaudImportScreenState extends State<PlaudImportScreen> {
         );
       },
     );
+  }
+
+  /// "Recording 2 of 5 · 2026-11-28 08:59 · 43%"
+  String _fileLabel() {
+    final s = _session;
+    final id = s.currentFileId;
+    final t = id == null ? null : fileIdTime(id);
+    final p = s.progress;
+    return [
+      'Recording ${s.fileIndex} of ${s.fileCount}',
+      if (t != null) DateFormat('yyyy-MM-dd HH:mm').format(t),
+      if (p != null) '${(p * 100).floor()}%',
+    ].join(' · ');
   }
 
   String _statusLabel(PlaudStatus s) => switch (s) {
