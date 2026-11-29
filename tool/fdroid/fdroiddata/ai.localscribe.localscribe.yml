@@ -40,7 +40,6 @@ Builds:
       - packages/localscribe_native/third_party/whisper.cpp/bindings
       - packages/localscribe_native/third_party/whisper.cpp/examples
       - packages/localscribe_native/third_party/whisper.cpp/models
-      - packages/localscribe_llm/third_party/llama.cpp/examples
     build:
       - export PUB_CACHE=$(pwd)/.pub-cache
       - $$flutter$$/bin/flutter build apk --release --split-per-abi --target-platform=android-arm64
@@ -71,7 +70,6 @@ Builds:
       - packages/localscribe_native/third_party/whisper.cpp/bindings
       - packages/localscribe_native/third_party/whisper.cpp/examples
       - packages/localscribe_native/third_party/whisper.cpp/models
-      - packages/localscribe_llm/third_party/llama.cpp/examples
     build:
       - export PUB_CACHE=$(pwd)/.pub-cache
       - $$flutter$$/bin/flutter build apk --release --split-per-abi --target-platform=android-x64
