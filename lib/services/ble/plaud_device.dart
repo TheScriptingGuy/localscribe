@@ -412,7 +412,12 @@ class PlaudDeviceSession extends ChangeNotifier {
         }
         _log('close wifi: recorder back over BLE after '
             '${clock.elapsed.inSeconds} s');
-        return _sendClose(live!, attempts: 1);
+        // The recorder only advertises again once its access point is down,
+        // so reaching it is the proof; it does not necessarily ack op 0x0d
+        // when there is nothing left to close (seen on the device).
+        await _sendClose(live!, attempts: 1);
+        await _setWifiPending(target, false);
+        return true;
       },
       delay: _cancellableDelay,
       cancelled: () => _cancelled,
@@ -474,12 +479,15 @@ class PlaudDeviceSession extends ChangeNotifier {
 
   /// Switches the recorder's WiFi access point off over Bluetooth (the "Turn
   /// off" action on a recorder that may still have it on). Returns whether the
-  /// recorder acknowledged; [log] says why not.
+  /// recorder could be reached over Bluetooth, which means its access point is
+  /// down (it does not always ack op 0x0d then); [log] says why not.
   Future<bool> turnOffWifi(PlaudAccount cred, PlaudDeviceCred dev) async {
     lastError = null;
     try {
       final cmds = await _open(cred, dev, known: [dev], closeStale: false);
-      return await _sendClose(cmds);
+      await _sendClose(cmds, attempts: 1);
+      await _setWifiPending(activeDevice ?? dev, false);
+      return true;
     } catch (e) {
       _log('turn off wifi failed: $e');
       lastError = e;

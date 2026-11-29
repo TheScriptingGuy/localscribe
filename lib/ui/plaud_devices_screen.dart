@@ -855,8 +855,9 @@ class _PlaudDevicesScreenState extends State<PlaudDevicesScreen> {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(ok
               ? "The recorder's WiFi is off."
-              : "Couldn't reach the recorder. Make sure it is on and "
-                  'nearby, then try again.')));
+              : "Couldn't reach the recorder. While its WiFi is on it can't "
+                  'be reached; it switches off by itself after about two '
+                  'minutes. Try again then.')));
     }
   }
 
