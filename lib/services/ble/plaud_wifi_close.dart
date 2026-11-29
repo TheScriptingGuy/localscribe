@@ -1,8 +1,10 @@
-/// Shown after a transfer when the recorder's WiFi could not be switched off.
+/// Shown after a transfer when the recorder could not be reached to switch its
+/// WiFi off. Measured: the recorder switches the access point off by itself
+/// about two minutes after the transfer.
 const plaudWifiStillOnNotice =
-    "Couldn't turn off the recorder's WiFi. Its blue light may keep flashing; "
-    'tap Turn off on the recorder card, or it will be switched off on the next '
-    'connection.';
+    "Recordings transferred. The recorder's blue light switches off by itself "
+    'within about 2 minutes. If it keeps flashing, tap Turn off on the '
+    'recorder card.';
 
 /// How [retryWifiClose] paces its attempts.
 class PlaudWifiClosePlan {
