@@ -10,6 +10,9 @@
 #    packaging compresses them and the installer extracts them instead. AGP
 #    then also writes android:extractNativeLibs="true" into the merged
 #    manifest, so ci/AndroidManifest.xml does not need to set it.
+#  - dependenciesInfo: leave the DEPENDENCY_INFO_BLOCK (an encrypted list of
+#    the app's dependencies, readable only by Google) out of the APK signing
+#    block. IzzyOnDroid and F-Droid flag it, and it serves nobody here.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -29,6 +32,10 @@ BLOCK='android {
         jniLibs {
             useLegacyPackaging = true
         }
+    }
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
     }
 }'
 
