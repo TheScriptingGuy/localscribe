@@ -95,7 +95,8 @@ void main() {
           describePlaudError(TimeoutException(
               'recorder not found (is it on and not in the Plaud app?)')),
           "Couldn't find the recorder. Keep the recorder close to your phone "
-          'and try again.');
+          'and try again. Not working? Close the Plaud app, it may be '
+          'connected to your recorder.');
       expect(
           describePlaudError(TimeoutException(
               'recorder 8888 not found; nearby recorder 7777 is not on this '
@@ -107,7 +108,8 @@ void main() {
     test('BLE connect, handshake and reply failures', () {
       expect(describePlaudError(TimeoutException('connect timeout')),
           "Couldn't connect to the recorder. Keep the recorder close to your "
-          'phone and try again.');
+          'phone and try again. Not working? Close the Plaud app, it may be '
+          'connected to your recorder.');
       expect(describePlaudError(TimeoutException('no reply to op 0x1a')),
           "The recorder didn't answer. Keep the recorder close to your phone "
           'and try again.');
@@ -119,7 +121,8 @@ void main() {
           describePlaudError(Exception(
               'GenericFailure{code: ConnectionError.failedToConnect, '
               'message: gatt error}')),
-          startsWith("Couldn't connect to the recorder."));
+          allOf(startsWith("Couldn't connect to the recorder."),
+              contains('Close the Plaud app')));
       expect(describePlaudError(Exception('Bluetooth is turned off')),
           'Turn Bluetooth on and try again.');
     });

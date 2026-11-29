@@ -49,6 +49,10 @@ class _PlaudDevicesScreenState extends State<PlaudDevicesScreen> {
   bool _adding = false;
   bool _showPassword = false;
   bool _scanning = false;
+
+  /// True once a scan has run to its end (not cut short), so the hint about a
+  /// recorder that did not show up is not shown before there is a result.
+  bool _scanDone = false;
   String? _error;
   final Set<String> _nearbyIds = {};
   final Set<String> _nearbySerials = {};
@@ -218,6 +222,7 @@ class _PlaudDevicesScreenState extends State<PlaudDevicesScreen> {
     if (!mounted) return;
     setState(() {
       _scanning = true;
+      _scanDone = false;
       _nearbyIds.clear();
       _nearbySerials.clear();
     });
@@ -243,7 +248,12 @@ class _PlaudDevicesScreenState extends State<PlaudDevicesScreen> {
     }
     await _scanSub?.cancel();
     _scanSub = null;
-    if (mounted) setState(() => _scanning = false);
+    if (mounted) {
+      setState(() {
+        _scanning = false;
+        _scanDone = !_abortAuto;
+      });
+    }
   }
 
   Future<void> _syncCloud(PlaudAccount account) async {
@@ -583,6 +593,17 @@ class _PlaudDevicesScreenState extends State<PlaudDevicesScreen> {
                     ? 'Looking for nearby recorders…'
                     : 'Nearby: ${_nearbyIds.length} recorder(s) advertising',
                 style: TextStyle(color: context.colors.muted),
+              ),
+            ),
+          if (_scanDone &&
+              !_scanning &&
+              cred.devices
+                  .any((d) => _isPaired(d) && !_nearbySerials.contains(d.serial)))
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Text(
+                plaudNotFoundHint,
+                style: TextStyle(color: context.colors.muted, fontSize: 12),
               ),
             ),
           for (final a in cred.accounts) ..._accountSection(a),
