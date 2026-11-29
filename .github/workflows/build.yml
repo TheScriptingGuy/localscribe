@@ -126,6 +126,19 @@ jobs:
           unzip -l build/app/outputs/flutter-apk/app-arm64-v8a-release.apk | grep liblocalscribe_native.so
           unzip -l build/app/outputs/flutter-apk/app-arm64-v8a-release.apk | grep liblocalscribe_llm.so
 
+      - name: Check APK size (arm64 must stay under 30 MB)
+        run: |
+          set -eu
+          for f in build/app/outputs/flutter-apk/app-*-release.apk; do
+            echo "$(basename "$f"): $(stat -c %s "$f") bytes ($(du -h --apparent-size "$f" | cut -f1))"
+          done
+          SIZE=$(stat -c %s build/app/outputs/flutter-apk/app-arm64-v8a-release.apk)
+          LIMIT=$((30 * 1024 * 1024))
+          if [ "$SIZE" -gt "$LIMIT" ]; then
+            echo "::error::arm64-v8a APK is $SIZE bytes, over the $LIMIT byte (30 MB) limit"
+            exit 1
+          fi
+
       - name: Show signing certificate
         run: |
           APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
