@@ -6,6 +6,41 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+/// The last battery state read from a recorder, kept so the device card can
+/// show it (with its age) when the recorder is out of range.
+class PlaudBatteryReading {
+  /// 0-100.
+  final int level;
+
+  /// Null when only the level was readable (the plain GATT battery service
+  /// does not say whether the recorder is charging).
+  final bool? charging;
+  final DateTime readAt;
+
+  const PlaudBatteryReading(
+      {required this.level, this.charging, required this.readAt});
+
+  Map<String, dynamic> toJson() => {
+        'level': level,
+        if (charging != null) 'charging': charging,
+        'readAt': readAt.toUtc().toIso8601String(),
+      };
+
+  /// Null for anything that is not a usable reading (absent in files from
+  /// before this was stored, or damaged).
+  static PlaudBatteryReading? fromJson(Object? j) {
+    if (j is! Map) return null;
+    final level = j['level'];
+    final readAt = _parseTime(j['readAt']);
+    if (level is! num || readAt == null) return null;
+    final c = j['charging'];
+    return PlaudBatteryReading(
+        level: level.toInt().clamp(0, 100).toInt(),
+        charging: c is bool ? c : null,
+        readAt: readAt);
+  }
+}
+
 /// One paired Plaud recorder: its serial, display name, and the 256-byte public
 /// key the phone presents to it during the handshake.
 class PlaudDeviceCred {
@@ -13,18 +48,36 @@ class PlaudDeviceCred {
   String name;
   final Uint8List publicKey; // 256 bytes
 
-  PlaudDeviceCred({required this.serial, required this.name, required this.publicKey});
+  /// Last battery reading, if the recorder has ever been in range here.
+  PlaudBatteryReading? battery;
+
+  /// When recordings were last brought in from this recorder; null if never
+  /// (or before this was tracked).
+  DateTime? lastSyncAt;
+
+  PlaudDeviceCred({
+    required this.serial,
+    required this.name,
+    required this.publicKey,
+    this.battery,
+    this.lastSyncAt,
+  });
 
   Map<String, dynamic> toJson() => {
         'serial': serial,
         'name': name,
         'publicKeyHex': _hex(publicKey),
+        if (battery != null) 'battery': battery!.toJson(),
+        if (lastSyncAt != null)
+          'lastSyncAt': lastSyncAt!.toUtc().toIso8601String(),
       };
 
   factory PlaudDeviceCred.fromJson(Map<String, dynamic> j) => PlaudDeviceCred(
         serial: j['serial'] ?? '',
         name: j['name'] ?? 'Plaud Note',
         publicKey: _unhex(j['publicKeyHex'] ?? ''),
+        battery: PlaudBatteryReading.fromJson(j['battery']),
+        lastSyncAt: _parseTime(j['lastSyncAt']),
       );
 }
 
@@ -174,6 +227,22 @@ class PlaudCredentials extends ChangeNotifier {
       }
     }
     return null;
+  }
+
+  /// Remembers the latest battery reading of a recorder (shown on its card).
+  Future<void> recordBattery(String serial, PlaudBatteryReading reading) async {
+    final d = deviceBySerial(serial);
+    if (d == null) return;
+    d.battery = reading;
+    await _save();
+  }
+
+  /// Remembers that recordings were just synced from a recorder.
+  Future<void> recordSync(String serial, DateTime at) async {
+    final d = deviceBySerial(serial);
+    if (d == null) return;
+    d.lastSyncAt = at;
+    await _save();
   }
 
   /// Adds [account], or replaces the signed-in account with the same user id

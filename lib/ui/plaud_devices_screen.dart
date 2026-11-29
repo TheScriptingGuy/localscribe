@@ -23,6 +23,7 @@ import '../services/ble/plaud_import.dart';
 import '../services/library/recording_store.dart';
 import '../services/plaud/plaud_auth.dart';
 import '../services/plaud/plaud_cloud_api.dart';
+import 'plaud_device_text.dart';
 import 'plaud_errors.dart';
 import 'plaud_import_screen.dart';
 import 'theme.dart';
@@ -50,11 +51,26 @@ class _PlaudDevicesScreenState extends State<PlaudDevicesScreen> {
   String? _error;
   final Set<String> _nearbyIds = {};
   final Set<String> _nearbySerials = {};
-  final Map<String, int?> _battery = {};
   final Set<String> _checkingBattery = {};
+
+  /// True while a background refresh (one short scan, then a battery read per
+  /// nearby recorder) or a manual battery check owns Bluetooth, so nothing
+  /// else starts a scan or connection next to it.
+  bool _bleBusy = false;
+  bool _abortAuto = false;
+  bool _refreshAgain = false;
+  PlaudDeviceSession? _batterySession;
+
+  @override
+  void initState() {
+    super.initState();
+    // Fill in battery for nearby recorders without the user asking.
+    WidgetsBinding.instance.addPostFrameCallback((_) => _autoRefresh());
+  }
 
   @override
   void dispose() {
+    _abortBattery();
     _emailCtrl.dispose();
     _passwordCtrl.dispose();
     _scanSub?.cancel();
@@ -110,11 +126,20 @@ class _PlaudDevicesScreenState extends State<PlaudDevicesScreen> {
       }
       final cred = context.read<PlaudCredentials>();
       final devs = <PlaudDeviceCred>[];
+      // Signing in again replaces the account, so carry over what was learned
+      // about its recorders (battery, last sync).
+      final before = cred.accountById(userId)?.devices ?? const [];
       for (final d in acc.devices) {
+        PlaudDeviceCred? prev;
+        for (final b in before) {
+          if (b.serial == d.sn) prev = b;
+        }
         devs.add(PlaudDeviceCred(
           serial: d.sn,
           name: d.name.isEmpty ? d.modelLabel : d.name,
           publicKey: acc.deviceKeys[d.sn] ?? Uint8List(256),
+          battery: prev?.battery,
+          lastSyncAt: prev?.lastSyncAt,
         ));
       }
       // Signing in again with an account already here refreshes it in place;
@@ -170,7 +195,7 @@ class _PlaudDevicesScreenState extends State<PlaudDevicesScreen> {
   }
 
   Future<void> _scanNearby() async {
-    if (_scanning) return;
+    if (_scanning || _bleBusy) return;
     final ok = await _ensurePermissions();
     if (!ok) {
       if (mounted) {
@@ -179,6 +204,16 @@ class _PlaudDevicesScreenState extends State<PlaudDevicesScreen> {
       }
       return;
     }
+    if (!mounted || _scanning || _bleBusy) return;
+    _abortAuto = false;
+    await _scanFor(const Duration(seconds: 8));
+  }
+
+  /// Scans for [duration] (or until [_abortAuto]) and fills [_nearbyIds] and
+  /// [_nearbySerials]. The caller has checked permissions and that nothing
+  /// else is scanning.
+  Future<void> _scanFor(Duration duration) async {
+    if (!mounted) return;
     setState(() {
       _scanning = true;
       _nearbyIds.clear();
@@ -200,7 +235,10 @@ class _PlaudDevicesScreenState extends State<PlaudDevicesScreen> {
       }
       if (changed && mounted) setState(() {});
     }, onError: (_) {});
-    await Future<void>.delayed(const Duration(seconds: 8));
+    final end = DateTime.now().add(duration);
+    while (DateTime.now().isBefore(end) && !_abortAuto && mounted) {
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+    }
     await _scanSub?.cancel();
     _scanSub = null;
     if (mounted) setState(() => _scanning = false);
@@ -518,7 +556,7 @@ class _PlaudDevicesScreenState extends State<PlaudDevicesScreen> {
                 ),
               ),
               TextButton.icon(
-                onPressed: _scanning ? null : _scanNearby,
+                onPressed: (_scanning || _bleBusy) ? null : _scanNearby,
                 icon: Icon(_scanning ? Icons.bluetooth_searching : Icons.radar),
                 label: Text(_scanning ? 'Scanning…' : 'Scan nearby'),
               ),
@@ -624,62 +662,186 @@ class _PlaudDevicesScreenState extends State<PlaudDevicesScreen> {
     if (mounted) setState(() {});
   }
 
-  Future<void> _checkBattery(PlaudDeviceCred d) async {
+  bool _isPaired(PlaudDeviceCred d) =>
+      d.publicKey.length == 256 && d.publicKey.any((b) => b != 0);
+
+  /// Permissions already granted and Bluetooth on; never prompts.
+  Future<bool> _canScanQuietly() async {
+    if (!(await Permission.bluetoothScan.status).isGranted) return false;
+    if (!(await Permission.bluetoothConnect.status).isGranted) return false;
+    try {
+      final st = await _ble.statusStream
+          .firstWhere((s) => s != BleStatus.unknown)
+          .timeout(const Duration(seconds: 2));
+      return st == BleStatus.ready;
+    } catch (_) {
+      // No status reported in time: let the scan itself fail quietly.
+      return true;
+    }
+  }
+
+  /// Runs ONE short scan and reads battery and charging of every paired
+  /// recorder it sees. Called when the screen opens and after a sync. Skips
+  /// quietly when something else is using Bluetooth, permissions are missing
+  /// or Bluetooth is off.
+  Future<void> _autoRefresh() async {
+    if (!mounted || _busy) return;
+    if (_bleBusy) {
+      _refreshAgain = true;
+      return;
+    }
+    if (_scanning) return;
+    final cred = context.read<PlaudCredentials>();
+    final targets = <(PlaudAccount, PlaudDeviceCred)>[
+      for (final a in cred.accounts)
+        if (a.rsaPrivateKeyPem?.isNotEmpty ?? false)
+          for (final d in a.devices)
+            if (_isPaired(d)) (a, d),
+    ];
+    if (targets.isEmpty) return;
+    if (!await _canScanQuietly()) return;
+    if (!mounted || _bleBusy || _scanning) return;
+    _abortAuto = false;
+    setState(() => _bleBusy = true);
+    try {
+      await _scanFor(const Duration(seconds: 5));
+      for (final (a, d) in targets) {
+        if (_abortAuto || !mounted) break;
+        if (!_nearbySerials.contains(d.serial)) continue;
+        await _readStatus(a, d);
+      }
+    } catch (e) {
+      debugPrint('Plaud auto refresh failed: $e');
+    } finally {
+      if (mounted) setState(() => _bleBusy = false);
+    }
+    if (_refreshAgain && mounted) {
+      _refreshAgain = false;
+      _autoRefresh();
+    }
+  }
+
+  /// Reads one recorder's battery and charging state and caches it.
+  Future<void> _readStatus(PlaudAccount account, PlaudDeviceCred d) async {
     if (_checkingBattery.contains(d.serial)) return;
+    final store = context.read<PlaudCredentials>();
     setState(() => _checkingBattery.add(d.serial));
     final session = PlaudDeviceSession();
+    _batterySession = session;
     try {
-      final level = await session.readBattery(d);
-      if (mounted) setState(() => _battery[d.serial] = level);
+      final b = await session.readBattery(d, account: account);
+      if (b != null) {
+        await store.recordBattery(
+            d.serial,
+            PlaudBatteryReading(
+                level: b.level, charging: b.charging, readAt: DateTime.now()));
+      }
+    } catch (e) {
+      debugPrint('Plaud battery read failed: $e');
     } finally {
-      session.dispose();
+      _disposeBattery(session);
       if (mounted) setState(() => _checkingBattery.remove(d.serial));
     }
   }
 
-  Widget _batteryWidget(PlaudDeviceCred d) {
+  void _disposeBattery(PlaudDeviceSession s) {
+    if (identical(_batterySession, s)) {
+      _batterySession = null;
+      s.dispose();
+    }
+  }
+
+  /// Stops a running refresh so the screen on top (a sync) has Bluetooth to
+  /// itself; the read in flight is dropped.
+  void _abortBattery() {
+    _abortAuto = true;
+    final s = _batterySession;
+    if (s != null) _disposeBattery(s);
+  }
+
+  /// Manual refresh of one recorder (tap on its battery line).
+  Future<void> _checkBattery(PlaudDeviceCred d) async {
+    if (_bleBusy || _scanning) return;
+    final account = context.read<PlaudCredentials>().accountFor(d.serial);
+    if (account == null) return;
+    if (!await _ensurePermissions()) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Bluetooth/Location permission is required')));
+      }
+      return;
+    }
+    if (!mounted || _bleBusy || _scanning) return;
+    _abortAuto = false;
+    setState(() => _bleBusy = true);
+    try {
+      await _readStatus(account, d);
+    } finally {
+      if (mounted) setState(() => _bleBusy = false);
+    }
+  }
+
+  /// Opens the sync screen and, once it closes, refreshes the status (a sync
+  /// leaves the recorder's battery and last-sync time changed).
+  Future<void> _openSync(PlaudDeviceCred d) async {
+    _abortBattery();
+    await Navigator.of(context).push(MaterialPageRoute(
+        builder: (_) => PlaudImportScreen(serial: d.serial)));
+    if (mounted) _autoRefresh();
+  }
+
+  /// "85% · charging" / "85% · 2 h ago", a spinner while reading, or a
+  /// "Check battery" hint for a nearby recorder with no reading yet.
+  Widget? _batteryLine(PlaudDeviceCred d, {required bool tappable}) {
+    final muted = TextStyle(color: context.colors.muted, fontSize: 13);
     if (_checkingBattery.contains(d.serial)) {
-      return const SizedBox(
-        width: 16,
-        height: 16,
-        child: CircularProgressIndicator(strokeWidth: 2),
-      );
+      return Row(mainAxisSize: MainAxisSize.min, children: [
+        const SizedBox(
+          width: 14,
+          height: 14,
+          child: CircularProgressIndicator(strokeWidth: 2),
+        ),
+        const SizedBox(width: 6),
+        Text('Reading battery…', style: muted),
+      ]);
     }
-    final level = _battery[d.serial];
-    if (level != null) {
-      final low = level <= 15;
-      return Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(low ? Icons.battery_alert : Icons.battery_std,
-              size: 18, color: low ? context.colors.danger : context.colors.muted),
-          const SizedBox(width: 2),
-          Text('$level%',
-              style: TextStyle(color: context.colors.muted, fontSize: 12)),
-        ],
-      );
-    }
-    return IconButton(
-      icon: const Icon(Icons.battery_unknown, size: 18),
-      tooltip: 'Check battery',
-      visualDensity: VisualDensity.compact,
-      padding: EdgeInsets.zero,
-      constraints: const BoxConstraints(),
-      onPressed: () => _checkBattery(d),
+    final b = d.battery;
+    if (b == null && !tappable) return null;
+    final low = b != null && b.level <= 15 && b.charging != true;
+    final line = Row(mainAxisSize: MainAxisSize.min, children: [
+      Icon(
+          b == null
+              ? Icons.battery_unknown
+              : b.charging == true
+                  ? Icons.battery_charging_full
+                  : low
+                      ? Icons.battery_alert
+                      : Icons.battery_std,
+          size: 18,
+          color: low ? context.colors.danger : context.colors.muted),
+      const SizedBox(width: 4),
+      Text(b == null ? 'Check battery' : plaudBatteryLabel(b),
+          style: low ? muted.copyWith(color: context.colors.danger) : muted),
+    ]);
+    if (!tappable || _bleBusy || _scanning) return line;
+    return InkWell(
+      borderRadius: BorderRadius.circular(6),
+      onTap: () => _checkBattery(d),
+      child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 2), child: line),
     );
   }
 
   Widget _deviceCard(PlaudDeviceCred d) {
-    final paired = d.publicKey.length == 256 && d.publicKey.any((b) => b != 0);
+    final paired = _isPaired(d);
     final nearby = _nearbySerials.contains(d.serial);
+    final battery = _batteryLine(d, tappable: nearby && paired);
+    final synced = d.lastSyncAt;
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
       child: InkWell(
         borderRadius: BorderRadius.circular(14),
-        onTap: paired
-            ? () => Navigator.of(context).push(MaterialPageRoute(
-                builder: (_) => PlaudImportScreen(serial: d.serial)))
-            : null,
+        onTap: paired ? () => _openSync(d) : null,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
           child: Row(
@@ -700,23 +862,38 @@ class _PlaudDevicesScreenState extends State<PlaudDevicesScreen> {
                             fontSize: 16, fontWeight: FontWeight.w600)),
                     const SizedBox(height: 2),
                     Text(
-                      '${_modelLabel(d.serial)} · ${d.serial}',
+                      plaudModelLine(
+                          name: d.name,
+                          model: _modelLabel(d.serial),
+                          serial: d.serial),
                       style: TextStyle(color: context.colors.muted, fontSize: 13),
                     ),
+                    if (battery != null) ...[
+                      const SizedBox(height: 2),
+                      battery,
+                    ],
+                    if (synced != null) ...[
+                      const SizedBox(height: 2),
+                      Text(plaudLastSyncLabel(synced),
+                          style: TextStyle(
+                              color: context.colors.muted, fontSize: 13)),
+                    ],
                   ],
                 ),
               ),
-              paired
-                  ? _badge('Paired', null, null)
-                  : _badge('No key', context.colors.danger, Colors.white),
-              if (nearby) ...[
-                const SizedBox(width: 6),
-                _badge('Nearby', context.colors.text, context.colors.inverse),
-              ],
-              if (nearby && paired) ...[
-                const SizedBox(width: 6),
-                _batteryWidget(d),
-              ],
+              const SizedBox(width: 8),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  paired
+                      ? _badge('Paired', null, null)
+                      : _badge('No key', context.colors.danger, Colors.white),
+                  if (nearby) ...[
+                    const SizedBox(height: 6),
+                    _badge('Nearby', context.colors.text, context.colors.inverse),
+                  ],
+                ],
+              ),
             ],
           ),
         ),

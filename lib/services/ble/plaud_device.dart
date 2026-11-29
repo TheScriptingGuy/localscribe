@@ -40,6 +40,29 @@ class PlaudSyncCancelled implements Exception {
   String toString() => 'sync cancelled';
 }
 
+/// Battery state of a recorder: [level] 0-100 and whether it is charging
+/// (null when the source could not say).
+class PlaudBattery {
+  final int level;
+  final bool? charging;
+  const PlaudBattery(this.level, this.charging);
+
+  @override
+  String toString() => 'PlaudBattery($level%, charging: $charging)';
+}
+
+/// Parses the content of the recorder's op 0x09 reply (`BattStatusRsp`).
+/// Captured live as `01 09 00 01 64` = type, op, status, then the content
+/// `[charging:1][level:1]` (here: charging, 100%; findings/
+/// plaud-4x-account-and-device.md). Null if too short or the level is not a
+/// percentage.
+PlaudBattery? parsePlaudBattery(List<int> content) {
+  if (content.length < 2) return null;
+  final level = content[1];
+  if (level > 100) return null;
+  return PlaudBattery(level, content[0] != 0);
+}
+
 /// A recording made live on the recorder: container bytes and the times
 /// (ms from start) the recorder's button marked highlights.
 class PlaudLiveRecording extends PlaudDownload {
@@ -362,14 +385,18 @@ class PlaudDeviceSession extends ChangeNotifier {
 
   /// Scan, connect, handshake, then the session setup the Plaud app does on
   /// every connect (auth, device info, ops 0x19/0x18).
-  Future<PlaudCommands> _open(PlaudAccount cred, PlaudDeviceCred dev) async {
+  ///
+  /// [known] are the recorders [_scan] may settle for instead of [dev]
+  /// (default: every recorder on [cred]).
+  Future<PlaudCommands> _open(PlaudAccount cred, PlaudDeviceCred dev,
+      {List<PlaudDeviceCred>? known}) async {
     // Reset session state so a re-connect starts a fresh handshake (a previous
     // session's key/chunks otherwise cause "mac check failed" on the new one).
     _keys = null;
     _keyChunks.clear();
     _connected = false;
     final priv = PlaudCrypto.privateKeyFromPem(cred.rsaPrivateKeyPem!);
-    final (id, target) = await _scan(dev, cred.devices);
+    final (id, target) = await _scan(dev, known ?? cred.devices);
     _deviceId = id;
     activeDevice = target;
     await _connect(id);
@@ -756,20 +783,49 @@ class PlaudDeviceSession extends ChangeNotifier {
   }
 
 
-  /// Reads the recorder's battery level (0-100) over the standard GATT
-  /// Battery Service (0x180F/0x2A19), without the Plaud handshake or a
-  /// private key — just a scan, connect and one characteristic read.
-  /// Returns null if the recorder isn't nearby or the read fails.
-  Future<int?> readBattery(PlaudDeviceCred dev) async {
+  /// Reads the recorder's battery level (0-100) and whether it is charging.
+  ///
+  /// With [account] (and its key) it does the normal handshake and asks the
+  /// recorder with op 0x09, which reports both. If that fails after the
+  /// recorder was reached, or there is no key, it reads just the level over
+  /// the standard GATT Battery Service (0x180F/0x2A19); [PlaudBattery.charging]
+  /// is then null. Returns null if the recorder isn't nearby or both reads
+  /// fail.
+  Future<PlaudBattery?> readBattery(PlaudDeviceCred dev,
+      {PlaudAccount? account}) async {
+    _deviceId = null;
+    _connected = false;
     try {
-      final (id, _) = await _scan(dev, [dev]);
-      await _connect(id);
+      final String id;
+      final pem = account?.rsaPrivateKeyPem;
+      if (account != null && pem != null && pem.isNotEmpty) {
+        try {
+          final cmds = await _open(account, dev, known: [dev]);
+          // Op 0x09 takes no content (the reply is `[charging][level]`).
+          final reply = await _request(cmds, 0x09, const [],
+              timeout: const Duration(seconds: 4));
+          _log('battery reply ${_hex(reply)}');
+          final b = parsePlaudBattery(reply);
+          if (b != null) return b;
+        } catch (e) {
+          _log('battery status (op 0x09) failed: $e');
+        }
+        // Not reached at all: nothing more to try. Reached but no usable
+        // answer: read the level on the connection that is already up.
+        final up = _deviceId;
+        if (up == null || !_connected) return null;
+        id = up;
+      } else {
+        final (found, _) = await _scan(dev, [dev]);
+        await _connect(found);
+        id = found;
+      }
       final value = await _ble.readCharacteristic(QualifiedCharacteristic(
         characteristicId: Uuid.parse(PlaudProtocol.battLevelCh),
         serviceId: Uuid.parse(PlaudProtocol.battSvc),
         deviceId: id,
       ));
-      return value.isNotEmpty ? value[0] : null;
+      return value.isNotEmpty ? PlaudBattery(value[0] > 100 ? 100 : value[0], null) : null;
     } catch (e) {
       _log('battery read failed: $e');
       return null;

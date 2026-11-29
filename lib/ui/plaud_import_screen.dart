@@ -59,6 +59,7 @@ class _PlaudImportScreenState extends State<PlaudImportScreen> {
     }
     setState(() => _running = true);
     final store = context.read<RecordingStore>();
+    final credentials = context.read<PlaudCredentials>();
     final have = store.deviceFileIdsFor(dev.serial);
     final pem = cred.rsaPrivateKeyPem;
     final priv = (pem == null || pem.isEmpty)
@@ -73,6 +74,11 @@ class _PlaudImportScreenState extends State<PlaudImportScreen> {
       await addPlaudRecording(store, priv, d,
           serial: dev.serial, accountId: cred.userId);
     });
+    // Remember the sync even if this screen was left meanwhile: a finished
+    // sync, or a cancelled/failed one that still saved files, counts.
+    if (_session.status == PlaudStatus.done || _session.savedCount > 0) {
+      await credentials.recordSync(dev.serial, DateTime.now());
+    }
     if (!mounted) return;
     setState(() => _running = false);
   }

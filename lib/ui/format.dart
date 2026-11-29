@@ -38,3 +38,15 @@ String formatShortDuration(Duration d) {
   final m = d.inMinutes.remainder(60);
   return m == 0 ? '${d.inHours}h' : '${d.inHours}h ${m}m';
 }
+
+/// How long ago [t] was, compactly: "just now", "5 min ago", "2 h ago",
+/// "3 d ago"; a plain date once it is over a month old.
+String formatAgo(DateTime t, {DateTime? now}) {
+  now ??= DateTime.now();
+  final d = now.difference(t);
+  if (d.inMinutes < 1) return 'just now';
+  if (d.inMinutes < 60) return '${d.inMinutes} min ago';
+  if (d.inHours < 24) return '${d.inHours} h ago';
+  if (d.inDays < 30) return '${d.inDays} d ago';
+  return DateFormat('d MMM y').format(t);
+}
