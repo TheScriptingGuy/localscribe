@@ -20,11 +20,35 @@ if (ANDROID_ABI STREQUAL "arm64-v8a")
     set(GGML_CPU_ARM_ARCH "armv8.2-a+fp16" CACHE STRING "" FORCE)
 endif()
 
+# Desktop test tool for the speaker recognition engine:
+#   cmake -S src -B build -DLOCALSCRIBE_BUILD_DIARIZE_CLI=ON
+option(LOCALSCRIBE_BUILD_DIARIZE_CLI "Build the desktop diarize_cli test tool" OFF)
+if (LOCALSCRIBE_BUILD_DIARIZE_CLI AND NOT ANDROID)
+    # The bundled ggml leaves its llamafile matmul kernels off. On x86 desktop
+    # they make the networks 1.3-1.5x faster. They are NOT turned on for the
+    # Android library: that would also change the whisper.cpp matmul path, and
+    # needs a phone to validate (the code has NEON paths).
+    set(GGML_LLAMAFILE ON CACHE BOOL "" FORCE)
+endif()
+
 set(WHISPER_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/whisper.cpp)
 add_subdirectory(${WHISPER_DIR} ${CMAKE_CURRENT_BINARY_DIR}/whisper.cpp EXCLUDE_FROM_ALL)
 
+# On-device speaker recognition engine (ggml): the networks, the fbank, the
+# clustering and the pipeline. Linked into the Android library, and into the
+# desktop test tool (below).
+set(DIARIZE_SOURCES
+    diarize/ahc.cpp
+    diarize/emb_model.cpp
+    diarize/fbank.cpp
+    diarize/gguf_weights.cpp
+    diarize/pipeline.cpp
+    diarize/seg_model.cpp)
+
 if (ANDROID)
-    add_library(localscribe_native SHARED localscribe_native.cpp)
+    add_library(localscribe_native SHARED localscribe_native.cpp ${DIARIZE_SOURCES})
+    # lets the LSTM kernel vectorise its dot products without -ffast-math
+    set_source_files_properties(${DIARIZE_SOURCES} PROPERTIES COMPILE_OPTIONS "-fopenmp-simd")
 
     target_link_libraries(localscribe_native PRIVATE whisper mediandk log)
     target_compile_options(localscribe_native PRIVATE -O3 -fvisibility=hidden)
@@ -34,18 +58,8 @@ if (ANDROID)
         -Wl,-z,max-page-size=16384)
 endif()
 
-# On-device speaker recognition engine (ggml). Milestone 1 builds it only for
-# the desktop test tool; the Android library does not link it yet.
-#   cmake -S src -B build -DLOCALSCRIBE_BUILD_DIARIZE_CLI=ON [-DGGML_LLAMAFILE=ON]
-# (the bundled ggml leaves its llamafile matmul kernels off; on x86 desktop
-# they make segmentation about 1.5x faster)
-option(LOCALSCRIBE_BUILD_DIARIZE_CLI "Build the desktop diarize_cli test tool" OFF)
 if (LOCALSCRIBE_BUILD_DIARIZE_CLI)
-    add_library(localscribe_diarize STATIC
-        diarize/fbank.cpp
-        diarize/gguf_weights.cpp
-        diarize/seg_model.cpp
-        diarize/emb_model.cpp)
+    add_library(localscribe_diarize STATIC ${DIARIZE_SOURCES})
     target_include_directories(localscribe_diarize PUBLIC diarize)
     # ggml carries the include directories of ggml.h, ggml-cpu.h and gguf.h.
     target_link_libraries(localscribe_diarize PUBLIC ggml)

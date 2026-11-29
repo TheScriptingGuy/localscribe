@@ -24,6 +24,7 @@
 #include <string>
 #include <vector>
 
+#include "diarize/pipeline.h"
 #include "whisper.h"
 
 #define LS_API extern "C" __attribute__((visibility("default"))) __attribute__((used))
@@ -506,6 +507,64 @@ LS_API char *ls_decode(const char *audio_path, const char *pcm_path, void *job_p
     char buf[48];
     snprintf(buf, sizeof buf, "{\"samples\":%lld}", (long long)total);
     return strdup(buf);
+}
+
+// Speaker recognition (ggml): segments and clusters the 16 kHz mono 16-bit PCM
+// in `pcm_path` (as written by ls_decode; left for the caller to delete) with
+// the two GGUF models. `num_speakers` <= 0 lets the clustering threshold
+// decide. Progress goes 120-1000 permille (the first 100 are decoding).
+// Returns {"turns":[[start s, end s, speaker],…]} or {"error":"…"}
+// ("cancelled" after ls_job_cancel); free with ls_free_string.
+LS_API char *ls_diarize(const char *seg_model, const char *emb_model, const char *pcm_path,
+                        int num_speakers, int n_threads, void *job_ptr) {
+    Job local;
+    Job *job = job_ptr ? (Job *)job_ptr : &local;
+    std::string err;
+
+    FILE *f = fopen(pcm_path, "rb");
+    if (!f) return json_error("Audio chunk is missing.");
+    fseek(f, 0, SEEK_END);
+    const long bytes = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    const long n = bytes / 2;
+    std::vector<float> audio((size_t)std::max<long>(n, 0));
+    {
+        std::vector<int16_t> block(1 << 16);
+        long done = 0;
+        while (done < n) {
+            const size_t want = (size_t)std::min<long>((long)block.size(), n - done);
+            const size_t got = fread(block.data(), sizeof(int16_t), want, f);
+            if (got == 0) break;
+            for (size_t i = 0; i < got; ++i) audio[done + i] = block[i] / 32768.0f;
+            done += (long)got;
+        }
+    }
+    fclose(f);
+
+    if (job->cancel.load()) return json_error("cancelled");
+    lsd::Diarizer diarizer;
+    if (!diarizer.load(seg_model, emb_model, n_threads, err)) return json_error(err);
+    job->progress = 120;
+
+    lsd::DiarizeParams params;
+    params.num_speakers = num_speakers;
+    lsd::Callbacks cb;
+    cb.progress = [job](float p) { job->progress = 150 + (int)(850.f * p); };
+    cb.cancelled = [job] { return job->cancel.load(); };
+    std::vector<lsd::Turn> turns;
+    if (!diarizer.run(audio.data(), n, params, cb, turns, err)) {
+        return json_error(job->cancel.load() ? "cancelled" : err);
+    }
+    std::string out = "{\"turns\":[";
+    char buf[96];
+    for (size_t i = 0; i < turns.size(); ++i) {
+        snprintf(buf, sizeof buf, "%s[%.3f,%.3f,%d]", i ? "," : "", turns[i].start, turns[i].end,
+                 turns[i].speaker);
+        out += buf;
+    }
+    out += "]}";
+    job->progress = 1000;
+    return strdup(out.c_str());
 }
 
 // Transcribes `audio_path` with the GGML model at `model_path`. `pcm_path` is a
