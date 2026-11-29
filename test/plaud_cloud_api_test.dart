@@ -226,7 +226,41 @@ void main() {
       expect(mfa.expiresIn, 600);
       expect(mfa.hasTotp, isTrue);
       expect(mfa.hasEmail, isTrue);
+      expect(mfa.hasRecoveryCode, isTrue);
     }
+  });
+
+  test('PlaudMfaRequired.hasRecoveryCode needs recovery_code in the methods',
+      () {
+    PlaudMfaRequired with_(List<String> m) => PlaudMfaRequired(
+        preToken: 'p', availableMethods: m, defaultMethod: 'totp');
+    expect(with_(['totp', 'email']).hasRecoveryCode, isFalse);
+    expect(with_(['totp', 'recovery_code']).hasRecoveryCode, isTrue);
+    expect(with_(const []).hasRecoveryCode, isFalse);
+  });
+
+  test('mfaVerifyCode(method: recovery) goes to /auth/mfa/verify-code '
+      '(the backup-code endpoint is unverified)', () async {
+    final adapter = _FakeAdapter((o) async {
+      return {
+        'access_token': 'AT-rec',
+        'refresh_token': 'RT-rec',
+        'status': 0,
+        'uid': 'user-123',
+        'ut_expires_in': 86400,
+      };
+    });
+    final api = PlaudCloudApi(
+        dio: Dio(BaseOptions(baseUrl: 'https://api-euc1.plaud.ai'))
+          ..httpClientAdapter = adapter);
+
+    final session =
+        await api.mfaVerifyCode('pre-tok-abc', 'ab12-cd34', method: 'recovery');
+
+    final req = adapter.seen.single;
+    expect(req.path, '/auth/mfa/verify-code');
+    expect(req.data, {'pre_token': 'pre-tok-abc', 'code': 'ab12-cd34'});
+    expect(session.accessToken, 'AT-rec');
   });
 
   test('mfaSendCode() POSTs {pre_token} to /auth/mfa/send-code', () async {

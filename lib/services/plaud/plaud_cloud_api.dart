@@ -129,6 +129,9 @@ class PlaudMfaRequired implements Exception {
   bool get hasTotp => availableMethods.contains('totp');
   bool get hasEmail => availableMethods.contains('email');
 
+  /// A one-time backup code can be used (`recovery_code` is listed).
+  bool get hasRecoveryCode => availableMethods.contains('recovery_code');
+
   @override
   String toString() => 'PlaudMfaRequired(methods: $availableMethods)';
 }
@@ -335,13 +338,18 @@ class PlaudCloudApi {
   /// * `'email'` (the default): [mfaSendCode] first, then
   ///   `POST /auth/mfa/verify-code` with `{"pre_token", "code"}`.
   ///
-  /// Both answer with the same flat session shape (`access_token`,
-  /// `refresh_token`, `uid`, `ut_expires_in`, ...). Recovery codes use a
-  /// different endpoint that has not been captured, so they are unsupported.
-  /// Errors throw [PlaudApiException] carrying the API `status`.
+  /// * `'recovery'` (a one-time backup code, `recovery_code` in
+  ///   `available_methods`): sent to `/auth/mfa/verify-code` like an email
+  ///   code. UNVERIFIED: the backup-code verify endpoint and body were never
+  ///   captured, so this is a guess that the email endpoint accepts it.
+  ///
+  /// All answer with the same flat session shape (`access_token`,
+  /// `refresh_token`, `uid`, `ut_expires_in`, ...). Errors throw
+  /// [PlaudApiException] carrying the API `status`.
   Future<PlaudSession> mfaVerifyCode(String preToken, String code,
       {String method = 'email'}) async {
     final isTotp = method == 'totp';
+    // 'email' and 'recovery' (unverified, see above) share verify-code.
     final path = isTotp
         ? '/user-app/no-auth/auth/mfa/verify-totp'
         : '/auth/mfa/verify-code';

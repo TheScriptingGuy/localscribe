@@ -5,8 +5,7 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart'
-    show FilteringTextInputFormatter, TextInput;
+import 'package:flutter/services.dart' show TextInput;
 import 'package:flutter_reactive_ble/flutter_reactive_ble.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:path/path.dart' as p;
@@ -23,6 +22,7 @@ import '../services/ble/plaud_import.dart';
 import '../services/library/recording_store.dart';
 import '../services/plaud/plaud_auth.dart';
 import '../services/plaud/plaud_cloud_api.dart';
+import 'mfa_code.dart';
 import 'plaud_device_text.dart';
 import 'plaud_errors.dart';
 import 'plaud_import_screen.dart';
@@ -947,7 +947,11 @@ class _MfaExpired {
 ///
 /// TOTP (authenticator app) goes straight to verify-totp with no send-code
 /// call; the email method sends a code on entry and offers a resend with a
-/// cooldown.
+/// cooldown; a backup code goes to verify-code (unverified, see
+/// [PlaudCloudApi.mfaVerifyCode]). "Use another method" lists the other
+/// methods the account has.
+///
+/// A 6-digit code submits itself in the authenticator and email modes.
 class _MfaDialog extends StatefulWidget {
   const _MfaDialog({required this.api, required this.mfa});
 
@@ -962,7 +966,8 @@ class _MfaDialogState extends State<_MfaDialog> {
   static const _defaultResendSeconds = 60;
 
   final _codeCtrl = TextEditingController();
-  late String _method; // 'totp' | 'email'
+  late String _method; // 'totp' | 'email' | 'recovery'
+  bool _choosing = false; // showing the "another method" list
   late final DateTime _deadline;
   Timer? _timer;
   bool _sending = false;
@@ -1065,8 +1070,8 @@ class _MfaDialogState extends State<_MfaDialog> {
   }
 
   Future<void> _submit() async {
-    final code = _codeCtrl.text.trim();
-    if (code.length != 6 || _verifying) return;
+    final code = _code;
+    if (!_codeComplete(code) || _verifying) return;
     if (DateTime.now().isAfter(_deadline)) {
       _expire();
       return;
@@ -1092,18 +1097,55 @@ class _MfaDialogState extends State<_MfaDialog> {
         _verifying = false;
         if (isPlaudNetworkError(e) || isPlaudRateLimit(e)) {
           _error = describePlaudError(e);
-        } else if (_method == 'email' && _isCodeExpired(e)) {
-          _error = 'That code has expired. Tap Resend code.';
         } else {
-          _error = "That code didn't work. Check it and try again.";
+          // A wrong or expired code: start the field over.
+          _codeCtrl.clear();
+          _error = _method == 'email' && _isCodeExpired(e)
+              ? 'That code has expired. Tap Resend code.'
+              : "That code didn't work. Check it and try again.";
         }
       });
     }
   }
 
+  bool get _isBackup => _method == 'recovery';
+
+  /// The field's text, cleaned (digits only, or whitespace-free for a backup
+  /// code).
+  String get _code => normalizeMfaCode(_codeCtrl.text, backup: _isBackup);
+
+  bool _codeComplete(String code) => _isBackup ? code.isNotEmpty : code.length == 6;
+
+  /// Methods other than the current one that this sign-in offers, in the
+  /// order authenticator, email, backup code.
+  List<String> get _otherMethods => [
+        if (_mfa.hasTotp && _method != 'totp') 'totp',
+        if (_mfa.hasEmail && _method != 'email') 'email',
+        if (_mfa.hasRecoveryCode && _method != 'recovery') 'recovery',
+      ];
+
+  static (String, String, IconData) _methodInfo(String m) => switch (m) {
+        'totp' => (
+            'Authenticator app',
+            'Enter a code from your authenticator app',
+            Icons.phonelink_lock_outlined
+          ),
+        'email' => (
+            'Code from email',
+            'Receive a one-time code by email',
+            Icons.mail_outline
+          ),
+        _ => (
+            'Use a backup code',
+            'Use a one-time backup code',
+            Icons.password_outlined
+          ),
+      };
+
   void _switchTo(String method) {
     setState(() {
       _method = method;
+      _choosing = false;
       _error = null;
       _codeCtrl.clear();
     });
@@ -1112,30 +1154,46 @@ class _MfaDialogState extends State<_MfaDialog> {
 
   @override
   Widget build(BuildContext context) {
+    if (_choosing) return _buildChoice(context);
     final isEmail = _method == 'email';
     final masked = _mfa.emailMasked.isEmpty ? 'your email' : _mfa.emailMasked;
-    final valid = _codeCtrl.text.trim().length == 6;
+    final valid = _codeComplete(_code);
+    final others = _otherMethods;
     return AlertDialog(
       title: const Text('Verify your identity'),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(isEmail
-              ? (_emailSent
-                  ? 'We sent a code to $masked.'
-                  : _sending
-                      ? 'Sending a code to $masked…'
-                      : 'Enter the 6-digit code sent to $masked.')
-              : 'Enter the 6-digit code from your authenticator app.'),
+          Text(_isBackup
+              ? 'Enter one of your backup codes. Each works once.'
+              : isEmail
+                  ? (_emailSent
+                      ? 'We sent a code to $masked.'
+                      : _sending
+                          ? 'Sending a code to $masked…'
+                          : 'Enter the 6-digit code sent to $masked.')
+                  : 'Enter the 6-digit code from your authenticator app.'),
           const SizedBox(height: 12),
           TextField(
+            // A new field per mode, so the keyboard and autofill follow it.
+            key: ValueKey(_method),
             controller: _codeCtrl,
-            keyboardType: TextInputType.number,
-            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-            maxLength: 6,
+            keyboardType:
+                _isBackup ? TextInputType.visiblePassword : TextInputType.number,
+            inputFormatters: [MfaCodeFormatter(backup: _isBackup)],
+            autofillHints:
+                _isBackup ? null : const [AutofillHints.oneTimeCode],
+            autocorrect: false,
+            enableSuggestions: false,
             autofocus: true,
-            decoration: const InputDecoration(labelText: 'Code', counterText: ''),
+            decoration: InputDecoration(
+                labelText: _isBackup ? 'Backup code' : 'Code'),
+            onChanged: (_) {
+              // Six digits are a whole code: no need to tap Verify. (Backup
+              // codes have no known length, so they are never auto-sent.)
+              if (!_isBackup && _code.length == 6) _submit();
+            },
             onSubmitted: (_) => valid ? _submit() : null,
           ),
           if (isEmail)
@@ -1149,15 +1207,15 @@ class _MfaDialogState extends State<_MfaDialog> {
                       ? 'Resend code (${_cooldown}s)'
                       : 'Resend code'),
             ),
-          if (!isEmail && _mfa.hasEmail)
+          if (others.isNotEmpty)
             TextButton(
-              onPressed: (_sending || _verifying) ? null : () => _switchTo('email'),
-              child: const Text('Use email code instead'),
-            ),
-          if (isEmail && _mfa.hasTotp)
-            TextButton(
-              onPressed: _verifying ? null : () => _switchTo('totp'),
-              child: const Text('Use authenticator app instead'),
+              onPressed: (_sending || _verifying)
+                  ? null
+                  : () => setState(() {
+                        _choosing = true;
+                        _error = null;
+                      }),
+              child: const Text('Use another method'),
             ),
           if (_error != null)
             Padding(
@@ -1174,6 +1232,32 @@ class _MfaDialogState extends State<_MfaDialog> {
         FilledButton(
           onPressed: (_verifying || !valid) ? null : _submit,
           child: Text(_verifying ? 'Verifying…' : 'Verify'),
+        ),
+      ],
+    );
+  }
+
+  /// "Use another method": the other methods this sign-in offers.
+  Widget _buildChoice(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Select another method'),
+      contentPadding: const EdgeInsets.fromLTRB(0, 12, 0, 0),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final m in _otherMethods)
+            ListTile(
+              leading: Icon(_methodInfo(m).$3),
+              title: Text(_methodInfo(m).$1),
+              subtitle: Text(_methodInfo(m).$2),
+              onTap: () => _switchTo(m),
+            ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => setState(() => _choosing = false),
+          child: const Text('Back'),
         ),
       ],
     );
