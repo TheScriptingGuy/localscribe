@@ -61,6 +61,7 @@ class _PlaudImportScreenState extends State<PlaudImportScreen> {
     final store = context.read<RecordingStore>();
     final credentials = context.read<PlaudCredentials>();
     final have = store.deviceFileIdsFor(dev.serial);
+    _session.onWifiClosePending = credentials.setWifiClosePending;
     final pem = cred.rsaPrivateKeyPem;
     final priv = (pem == null || pem.isEmpty)
         ? null
@@ -183,8 +184,23 @@ class _PlaudImportScreenState extends State<PlaudImportScreen> {
               Expanded(child: Text(plaudSessionMessage(_session),
                   style: TextStyle(color: context.colors.muted))),
             ]),
+            if (_session.wifiCloseNotice != null && !_session.closingWifi)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(Icons.wifi_off,
+                          size: 18, color: context.colors.danger),
+                      const SizedBox(width: 8),
+                      Expanded(
+                          child: Text(_session.wifiCloseNotice!,
+                              style: const TextStyle(fontSize: 13))),
+                    ]),
+              ),
             if (_running &&
                 _session.status == PlaudStatus.syncing &&
+                !_session.closingWifi &&
                 _session.fileIndex > 0) ...[
               const SizedBox(height: 8),
               Text(_fileLabel(), style: const TextStyle(fontSize: 13)),

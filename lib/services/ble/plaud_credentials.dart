@@ -55,12 +55,18 @@ class PlaudDeviceCred {
   /// (or before this was tracked).
   DateTime? lastSyncAt;
 
+  /// True from the moment a fast transfer switched the recorder's WiFi access
+  /// point on until the recorder acknowledged switching it off again. While
+  /// set, the next Bluetooth connection sends the close command first.
+  bool wifiClosePending;
+
   PlaudDeviceCred({
     required this.serial,
     required this.name,
     required this.publicKey,
     this.battery,
     this.lastSyncAt,
+    this.wifiClosePending = false,
   });
 
   Map<String, dynamic> toJson() => {
@@ -70,6 +76,7 @@ class PlaudDeviceCred {
         if (battery != null) 'battery': battery!.toJson(),
         if (lastSyncAt != null)
           'lastSyncAt': lastSyncAt!.toUtc().toIso8601String(),
+        if (wifiClosePending) 'wifiClosePending': true,
       };
 
   factory PlaudDeviceCred.fromJson(Map<String, dynamic> j) => PlaudDeviceCred(
@@ -78,6 +85,7 @@ class PlaudDeviceCred {
         publicKey: _unhex(j['publicKeyHex'] ?? ''),
         battery: PlaudBatteryReading.fromJson(j['battery']),
         lastSyncAt: _parseTime(j['lastSyncAt']),
+        wifiClosePending: j['wifiClosePending'] == true,
       );
 }
 
@@ -242,6 +250,15 @@ class PlaudCredentials extends ChangeNotifier {
     final d = deviceBySerial(serial);
     if (d == null) return;
     d.lastSyncAt = at;
+    await _save();
+  }
+
+  /// Remembers whether a recorder's WiFi access point may still be on (see
+  /// [PlaudDeviceCred.wifiClosePending]).
+  Future<void> setWifiClosePending(String serial, bool pending) async {
+    final d = deviceBySerial(serial);
+    if (d == null) return;
+    d.wifiClosePending = pending;
     await _save();
   }
 
