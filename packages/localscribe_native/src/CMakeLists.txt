@@ -23,11 +23,31 @@ endif()
 set(WHISPER_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/whisper.cpp)
 add_subdirectory(${WHISPER_DIR} ${CMAKE_CURRENT_BINARY_DIR}/whisper.cpp EXCLUDE_FROM_ALL)
 
-add_library(localscribe_native SHARED localscribe_native.cpp)
+if (ANDROID)
+    add_library(localscribe_native SHARED localscribe_native.cpp)
 
-target_link_libraries(localscribe_native PRIVATE whisper mediandk log)
-target_compile_options(localscribe_native PRIVATE -O3 -fvisibility=hidden)
-target_link_options(localscribe_native PRIVATE
-    -Wl,--exclude-libs,ALL
-    -Wl,--gc-sections
-    -Wl,-z,max-page-size=16384)
+    target_link_libraries(localscribe_native PRIVATE whisper mediandk log)
+    target_compile_options(localscribe_native PRIVATE -O3 -fvisibility=hidden)
+    target_link_options(localscribe_native PRIVATE
+        -Wl,--exclude-libs,ALL
+        -Wl,--gc-sections
+        -Wl,-z,max-page-size=16384)
+endif()
+
+# On-device speaker recognition engine (ggml). Milestone 1 builds it only for
+# the desktop test tool; the Android library does not link it yet.
+#   cmake -S src -B build -DLOCALSCRIBE_BUILD_DIARIZE_CLI=ON
+option(LOCALSCRIBE_BUILD_DIARIZE_CLI "Build the desktop diarize_cli test tool" OFF)
+if (LOCALSCRIBE_BUILD_DIARIZE_CLI)
+    add_library(localscribe_diarize STATIC
+        diarize/gguf_weights.cpp
+        diarize/seg_model.cpp)
+    target_include_directories(localscribe_diarize PUBLIC diarize)
+    # ggml carries the include directories of ggml.h, ggml-cpu.h and gguf.h.
+    target_link_libraries(localscribe_diarize PUBLIC ggml)
+    # lets the LSTM kernel vectorise its dot products without -ffast-math
+    target_compile_options(localscribe_diarize PRIVATE -O3 -fopenmp-simd)
+
+    add_executable(diarize_cli diarize/diarize_cli.cpp)
+    target_link_libraries(diarize_cli PRIVATE localscribe_diarize)
+endif()
