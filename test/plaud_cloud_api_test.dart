@@ -277,6 +277,83 @@ void main() {
     expect(session.expiresIn, 86400);
   });
 
+  test('mfaVerifyCode(method: totp) POSTs to /user-app/no-auth/auth/mfa/'
+      'verify-totp and parses the issued session', () async {
+    final adapter = _FakeAdapter((o) async {
+      return {
+        'access_token': 'AT-totp',
+        'refresh_token': 'RT-totp',
+        'status': 0,
+        'msg': 'success',
+        'token_type': 'bearer',
+        'uid': 'user-123',
+        'ut_expires_in': 86400,
+        'urt_expires_in': 25920000,
+      };
+    });
+    final api = PlaudCloudApi(
+        dio: Dio(BaseOptions(baseUrl: 'https://api-euc1.plaud.ai'))
+          ..httpClientAdapter = adapter);
+
+    final session =
+        await api.mfaVerifyCode('pre-tok-abc', '123456', method: 'totp');
+
+    final req = adapter.seen.single;
+    expect(req.method, 'POST');
+    expect(req.path, '/user-app/no-auth/auth/mfa/verify-totp');
+    expect(req.uri.toString(),
+        'https://api-euc1.plaud.ai/user-app/no-auth/auth/mfa/verify-totp');
+    expect(req.data, {'pre_token': 'pre-tok-abc', 'code': '123456'});
+    expect(req.headers.containsKey('Authorization'), isFalse);
+    expect(session.accessToken, 'AT-totp');
+    expect(session.refreshToken, 'RT-totp');
+    expect(session.userId, 'user-123');
+    expect(session.expiresIn, 86400);
+  });
+
+  test('mfaVerifyCode(method: email) POSTs to /auth/mfa/verify-code and '
+      'parses ut_expires_in', () async {
+    final adapter = _FakeAdapter((o) async {
+      return {
+        'access_token': 'AT-mail',
+        'refresh_token': 'RT-mail',
+        'status': 0,
+        'uid': 'user-123',
+        'ut_expires_in': 86400,
+      };
+    });
+    final api = PlaudCloudApi(
+        dio: Dio(BaseOptions(baseUrl: 'https://api-euc1.plaud.ai'))
+          ..httpClientAdapter = adapter);
+
+    final session =
+        await api.mfaVerifyCode('pre-tok-abc', '654321', method: 'email');
+
+    final req = adapter.seen.single;
+    expect(req.path, '/auth/mfa/verify-code');
+    expect(req.uri.toString(),
+        'https://api-euc1.plaud.ai/auth/mfa/verify-code');
+    expect(req.data, {'pre_token': 'pre-tok-abc', 'code': '654321'});
+    expect(session.accessToken, 'AT-mail');
+    expect(session.expiresIn, 86400);
+  });
+
+  test('mfaVerifyCode() surfaces the API status on failure', () async {
+    final adapter = _FakeAdapter((o) async {
+      return {'status': -2100, 'msg': 'code expired, please resend'};
+    });
+    final api = PlaudCloudApi(
+        dio: Dio(BaseOptions(baseUrl: 'https://example.com'))
+          ..httpClientAdapter = adapter);
+
+    try {
+      await api.mfaVerifyCode('pre-tok-abc', '123456');
+      fail('expected PlaudApiException');
+    } on PlaudApiException catch (e) {
+      expect(e.status, -2100);
+    }
+  });
+
   test('loadAccount() lists devices and signs every serial', () async {
     final adapter = _FakeAdapter((o) async {
       switch (o.path) {

@@ -256,8 +256,9 @@ class PlaudCloudApi {
   /// while still answering HTTP 200 (`status:-2` = wrong password).
   ///
   /// Throws [PlaudMfaRequired] (`status: 10001`) when the account has
-  /// two-step verification on; finish signing in with [mfaVerifyCode] (and
-  /// [mfaSendCode] first for the email method).
+  /// two-step verification on; finish signing in with [mfaVerifyCode] (with
+  /// `method: 'totp'` for the authenticator app, or [mfaSendCode] first and the
+  /// default `'email'` method for the emailed code).
   Future<PlaudSession> login(String email, String password) async {
     final sec = await fetchSecurityConfig();
     final pub = sec['pass_pub_key'];
@@ -319,25 +320,42 @@ class PlaudCloudApi {
     final status = _int(d['status']);
     if (status != 0) {
       throw PlaudApiException(
-          'Plaud MFA send-code failed (status $status): ${_str(d['msg'])}');
+          'Plaud MFA send-code failed (status $status): ${_str(d['msg'])}',
+          status: status);
     }
     return d;
   }
 
-  /// Finish a login that required MFA (`POST /auth/mfa/verify-code`, body
-  /// `{"pre_token": preToken, "code": code}`). `code` is the 6-digit code
-  /// from the authenticator app (TOTP), the emailed code, or a backup code —
-  /// Plaud accepts whichever matches [PlaudMfaRequired.availableMethods].
-  Future<PlaudSession> mfaVerifyCode(String preToken, String code) async {
+  /// Finish a login that required MFA. The endpoint depends on [method]:
+  ///
+  /// * `'totp'` (authenticator app): `POST /user-app/no-auth/auth/mfa/verify-totp`
+  ///   with `{"pre_token", "code"}` and no Authorization header. No send-code
+  ///   call is made first. (Sending a TOTP code to verify-code instead fails
+  ///   with status -2100 "code expired, please resend".)
+  /// * `'email'` (the default): [mfaSendCode] first, then
+  ///   `POST /auth/mfa/verify-code` with `{"pre_token", "code"}`.
+  ///
+  /// Both answer with the same flat session shape (`access_token`,
+  /// `refresh_token`, `uid`, `ut_expires_in`, ...). Recovery codes use a
+  /// different endpoint that has not been captured, so they are unsupported.
+  /// Errors throw [PlaudApiException] carrying the API `status`.
+  Future<PlaudSession> mfaVerifyCode(String preToken, String code,
+      {String method = 'email'}) async {
+    final isTotp = method == 'totp';
+    final path = isTotp
+        ? '/user-app/no-auth/auth/mfa/verify-totp'
+        : '/auth/mfa/verify-code';
     final resp = await _dio.post<dynamic>(
-      '/auth/mfa/verify-code',
+      path,
       data: <String, dynamic>{'pre_token': preToken, 'code': code},
     );
     final d = _data(resp.data);
     final status = _int(d['status']);
     if (status != 0) {
       throw PlaudApiException(
-          'Plaud MFA verify-code failed (status $status): ${_str(d['msg'])}');
+          'Plaud MFA ${isTotp ? 'verify-totp' : 'verify-code'} failed '
+          '(status $status): ${_str(d['msg'])}',
+          status: status);
     }
     return PlaudSession(
       accessToken: _str(d['access_token']),

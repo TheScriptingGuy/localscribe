@@ -5,7 +5,8 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show TextInput;
+import 'package:flutter/services.dart'
+    show FilteringTextInputFormatter, TextInput;
 import 'package:flutter_reactive_ble/flutter_reactive_ble.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:path/path.dart' as p;
@@ -150,119 +151,20 @@ class _PlaudDevicesScreenState extends State<PlaudDevicesScreen> {
   }
 
   /// Prompts for the 6-digit two-step-verification code after [PlaudCloudApi
-  /// .loginSecure] throws [PlaudMfaRequired] (the account has an authenticator
-  /// app and/or email code enabled). Lets the user switch to the email code
-  /// if they don't have the authenticator app to hand. Returns the completed
-  /// session, or null if the user cancelled.
+  /// .loginSecure] throws [PlaudMfaRequired]. Returns the completed session, or
+  /// null if the user cancelled or the sign-in attempt expired (in which case
+  /// the form shows a message and the user taps Sign in again).
   Future<PlaudSession?> _resolveMfa(PlaudCloudApi api, PlaudMfaRequired mfa) async {
-    final codeCtrl = TextEditingController();
-    // Owned by the dialog below; must live outside StatefulBuilder's builder
-    // closure (which reruns on every setDialogState call) or each rebuild
-    // would reset them back to their initial values.
-    var method = mfa.defaultMethod;
-    var sending = false;
-    var verifying = false;
-    String? error;
-    try {
-      return await showDialog<PlaudSession?>(
-        context: context,
-        barrierDismissible: false,
-        builder: (ctx) => StatefulBuilder(
-          builder: (ctx, setDialogState) {
-            Future<void> sendEmailCode() async {
-              setDialogState(() {
-                sending = true;
-                error = null;
-              });
-              try {
-                await api.mfaSendCode(mfa.preToken);
-              } catch (e) {
-                error = '$e';
-              }
-              setDialogState(() => sending = false);
-            }
-
-            Future<void> submit() async {
-              final code = codeCtrl.text.trim();
-              if (code.isEmpty) return;
-              setDialogState(() {
-                verifying = true;
-                error = null;
-              });
-              try {
-                final session = await api.mfaVerifyCode(mfa.preToken, code);
-                if (ctx.mounted) Navigator.of(ctx).pop(session);
-              } catch (e) {
-                setDialogState(() {
-                  verifying = false;
-                  error = '$e';
-                });
-              }
-            }
-
-            return AlertDialog(
-              title: const Text('Two-step verification'),
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(method == 'email'
-                      ? 'Enter the 6-digit code Plaud emailed to '
-                          '${mfa.emailMasked.isEmpty ? "your address" : mfa.emailMasked}.'
-                      : 'Enter the 6-digit code from your authenticator app.'),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: codeCtrl,
-                    keyboardType: TextInputType.number,
-                    maxLength: 6,
-                    autofocus: true,
-                    decoration:
-                        const InputDecoration(labelText: 'Code', counterText: ''),
-                    onSubmitted: (_) => verifying ? null : submit(),
-                  ),
-                  if (mfa.hasEmail && method != 'email')
-                    TextButton(
-                      onPressed: sending
-                          ? null
-                          : () {
-                              setDialogState(() => method = 'email');
-                              sendEmailCode();
-                            },
-                      child: Text(sending
-                          ? 'Sending…'
-                          : "I don't have my authenticator app"),
-                    ),
-                  if (mfa.hasTotp && method != mfa.defaultMethod)
-                    TextButton(
-                      onPressed: () =>
-                          setDialogState(() => method = mfa.defaultMethod),
-                      child: const Text('Use authenticator app instead'),
-                    ),
-                  if (error != null)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 8),
-                      child: Text(error!,
-                          style: TextStyle(color: context.colors.danger)),
-                    ),
-                ],
-              ),
-              actions: [
-                TextButton(
-                  onPressed: verifying ? null : () => Navigator.of(ctx).pop(null),
-                  child: const Text('Cancel'),
-                ),
-                FilledButton(
-                  onPressed: verifying ? null : submit,
-                  child: Text(verifying ? 'Verifying…' : 'Verify'),
-                ),
-              ],
-            );
-          },
-        ),
-      );
-    } finally {
-      codeCtrl.dispose();
+    final result = await showDialog<Object?>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => _MfaDialog(api: api, mfa: mfa),
+    );
+    if (result is PlaudSession) return result;
+    if (result is _MfaExpired && mounted) {
+      setState(() => _error = _mfaExpiredMessage);
     }
+    return null;
   }
 
   Future<void> _scanNearby() async {
@@ -837,4 +739,254 @@ class _PlaudDevicesScreenState extends State<PlaudDevicesScreen> {
           ),
         ),
       );
+}
+
+const _mfaExpiredMessage = 'This sign-in attempt expired. Please sign in again.';
+
+/// Dialog result meaning the pre_token (the ~10 minute sign-in attempt) expired.
+class _MfaExpired {
+  const _MfaExpired();
+}
+
+/// Two-step-verification prompt. A StatefulWidget (rather than a
+/// StatefulBuilder) so the code field, timer and in-flight requests are owned
+/// by one State and cleaned up with it; every async continuation checks
+/// [State.mounted] before touching state or the navigator.
+///
+/// TOTP (authenticator app) goes straight to verify-totp with no send-code
+/// call; the email method sends a code on entry and offers a resend with a
+/// cooldown.
+class _MfaDialog extends StatefulWidget {
+  const _MfaDialog({required this.api, required this.mfa});
+
+  final PlaudCloudApi api;
+  final PlaudMfaRequired mfa;
+
+  @override
+  State<_MfaDialog> createState() => _MfaDialogState();
+}
+
+class _MfaDialogState extends State<_MfaDialog> {
+  static const _defaultResendSeconds = 60;
+
+  final _codeCtrl = TextEditingController();
+  late String _method; // 'totp' | 'email'
+  late final DateTime _deadline;
+  Timer? _timer;
+  bool _sending = false;
+  bool _verifying = false;
+  bool _emailSent = false; // a code was emailed during this dialog
+  int _cooldown = 0; // seconds until Resend is allowed
+  String? _error;
+
+  PlaudMfaRequired get _mfa => widget.mfa;
+
+  @override
+  void initState() {
+    super.initState();
+    final startTotp = _mfa.defaultMethod == 'totp' &&
+        (_mfa.hasTotp || _mfa.availableMethods.isEmpty);
+    _method = startTotp ? 'totp' : 'email';
+    _deadline = DateTime.now()
+        .add(Duration(seconds: _mfa.expiresIn > 0 ? _mfa.expiresIn : 600));
+    _codeCtrl.addListener(() {
+      if (mounted) setState(() {});
+    });
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) => _tick());
+    if (_method == 'email') {
+      // Email-only account (or email is the default): nobody has sent a code
+      // yet, so do it now. Runs after the first frame so setState is legal.
+      _sending = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _sendEmailCode();
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _codeCtrl.dispose();
+    super.dispose();
+  }
+
+  void _tick() {
+    if (!mounted) return;
+    if (!_verifying && DateTime.now().isAfter(_deadline)) {
+      _expire();
+      return;
+    }
+    if (_cooldown > 0) setState(() => _cooldown--);
+  }
+
+  void _expire() {
+    _timer?.cancel();
+    Navigator.of(context).pop(const _MfaExpired());
+  }
+
+  bool _isPreTokenExpired(Object e) {
+    final text = StringBuffer('$e');
+    if (e is DioException) text.write(' ${e.response?.data}');
+    final t = text.toString();
+    return RegExp(r'pre.?token', caseSensitive: false).hasMatch(t) &&
+        RegExp(r'expire|invalid', caseSensitive: false).hasMatch(t);
+  }
+
+  bool _isNetworkError(Object e) =>
+      (e is DioException && e.response == null) || e is SocketException;
+
+  bool _isCodeExpired(Object e) =>
+      (e is PlaudApiException && e.status == -2100) ||
+      RegExp(r'expired', caseSensitive: false).hasMatch('$e');
+
+  Future<void> _sendEmailCode() async {
+    setState(() {
+      _sending = true;
+      _error = null;
+    });
+    try {
+      final d = await widget.api.mfaSendCode(_mfa.preToken);
+      if (!mounted) return;
+      final cd = d['cooldown_remaining'];
+      final fromServer = cd is num ? cd.toInt() : int.tryParse('$cd') ?? 0;
+      setState(() {
+        _sending = false;
+        _emailSent = true;
+        _cooldown = fromServer > 0 ? fromServer : _defaultResendSeconds;
+      });
+    } catch (e) {
+      debugPrint('Plaud MFA send-code failed: $e');
+      if (!mounted) return;
+      if (_isPreTokenExpired(e)) {
+        _expire();
+        return;
+      }
+      setState(() {
+        _sending = false;
+        if (_isNetworkError(e)) {
+          _error = "Couldn't reach Plaud. Check your connection.";
+        } else {
+          // Typically a resend cooldown or a transient failure; let the user
+          // retry shortly instead of hammering the endpoint.
+          _error = "Couldn't send the code. Tap Resend code to try again.";
+          if (_cooldown == 0) _cooldown = 15;
+        }
+      });
+    }
+  }
+
+  Future<void> _submit() async {
+    final code = _codeCtrl.text.trim();
+    if (code.length != 6 || _verifying) return;
+    if (DateTime.now().isAfter(_deadline)) {
+      _expire();
+      return;
+    }
+    setState(() {
+      _verifying = true;
+      _error = null;
+    });
+    try {
+      final session = await widget.api
+          .mfaVerifyCode(_mfa.preToken, code, method: _method);
+      if (!mounted) return;
+      _timer?.cancel();
+      Navigator.of(context).pop(session);
+    } catch (e) {
+      debugPrint('Plaud MFA verify ($_method) failed: $e');
+      if (!mounted) return;
+      if (_isPreTokenExpired(e)) {
+        _expire();
+        return;
+      }
+      setState(() {
+        _verifying = false;
+        if (_isNetworkError(e)) {
+          _error = "Couldn't reach Plaud. Check your connection.";
+        } else if (_method == 'email' && _isCodeExpired(e)) {
+          _error = 'That code has expired. Tap Resend code.';
+        } else {
+          _error = "That code didn't work. Check it and try again.";
+        }
+      });
+    }
+  }
+
+  void _switchTo(String method) {
+    setState(() {
+      _method = method;
+      _error = null;
+      _codeCtrl.clear();
+    });
+    if (method == 'email' && !_emailSent && !_sending) _sendEmailCode();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isEmail = _method == 'email';
+    final masked = _mfa.emailMasked.isEmpty ? 'your email' : _mfa.emailMasked;
+    final valid = _codeCtrl.text.trim().length == 6;
+    return AlertDialog(
+      title: const Text('Verify your identity'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(isEmail
+              ? (_emailSent
+                  ? 'We sent a code to $masked.'
+                  : _sending
+                      ? 'Sending a code to $masked…'
+                      : 'Enter the 6-digit code sent to $masked.')
+              : 'Enter the 6-digit code from your authenticator app.'),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _codeCtrl,
+            keyboardType: TextInputType.number,
+            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+            maxLength: 6,
+            autofocus: true,
+            decoration: const InputDecoration(labelText: 'Code', counterText: ''),
+            onSubmitted: (_) => valid ? _submit() : null,
+          ),
+          if (isEmail)
+            TextButton(
+              onPressed: (_sending || _verifying || _cooldown > 0)
+                  ? null
+                  : _sendEmailCode,
+              child: Text(_sending
+                  ? 'Sending…'
+                  : _cooldown > 0
+                      ? 'Resend code (${_cooldown}s)'
+                      : 'Resend code'),
+            ),
+          if (!isEmail && _mfa.hasEmail)
+            TextButton(
+              onPressed: (_sending || _verifying) ? null : () => _switchTo('email'),
+              child: const Text('Use email code instead'),
+            ),
+          if (isEmail && _mfa.hasTotp)
+            TextButton(
+              onPressed: _verifying ? null : () => _switchTo('totp'),
+              child: const Text('Use authenticator app instead'),
+            ),
+          if (_error != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(_error!, style: TextStyle(color: context.colors.danger)),
+            ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: _verifying ? null : () => Navigator.of(context).pop(null),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: (_verifying || !valid) ? null : _submit,
+          child: Text(_verifying ? 'Verifying…' : 'Verify'),
+        ),
+      ],
+    );
+  }
 }
