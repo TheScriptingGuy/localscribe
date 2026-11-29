@@ -34,6 +34,7 @@ Builds:
       - cp -r ci/res/. android/app/src/main/res/
       - sed -i -e 's/minSdk = flutter.minSdkVersion/minSdk = 24/' -e 's/compileSdk
         = flutter.compileSdkVersion/compileSdk = 37/' android/app/build.gradle.kts
+      - tool/patch_android.sh
       - $$flutter$$/bin/flutter pub get
     scandelete:
       - .pub-cache
@@ -64,6 +65,7 @@ Builds:
       - cp -r ci/res/. android/app/src/main/res/
       - sed -i -e 's/minSdk = flutter.minSdkVersion/minSdk = 24/' -e 's/compileSdk
         = flutter.compileSdkVersion/compileSdk = 37/' android/app/build.gradle.kts
+      - tool/patch_android.sh
       - $$flutter$$/bin/flutter pub get
     scandelete:
       - .pub-cache
