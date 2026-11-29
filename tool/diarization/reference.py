@@ -12,6 +12,7 @@ intermediate result can be dumped for comparison with the native engine:
   <out>/<name>.seg_input.json   chunking parameters (window, shift, n_samples)
   <out>/<name>.embeddings.npy   (n_pairs, 256) float32       raw (not normalised)
   <out>/<name>.pairs.json       [(chunk, speaker, [[start, end], ...]), ...]
+  <out>/<name>.pairs.txt        the same, one pair per line, for diarize_cli emb
   <out>/<name>.fbank_full.npy   (frames, 80) float32          Kaldi fbank of the
                                                               whole file, x32768
   <out>/<name>.turns.json       final speaker turns [[start, end, speaker], ...]
@@ -485,6 +486,9 @@ def main():
         if "embeddings" in dump:
             np.save(p + ".embeddings.npy", dump["embeddings"])
             json.dump(dump["pairs"], open(p + ".pairs.json", "w"))
+            with open(p + ".pairs.txt", "w") as f:  # for diarize_cli emb: chunk speaker start end [start end ...]
+                for c, s, iv in dump["pairs"]:
+                    f.write("%d %d %s\n" % (c, s, " ".join("%d %d" % (a, b) for a, b in iv)))
         np.save(p + ".fbank_full.npy", kaldi_fbank(audio))
         json.dump([list(t) for t in turns], open(p + ".turns.json", "w"), indent=1)
         sh, sh_t = (None, None) if a.no_sherpa else sherpa_reference(a.seg, a.emb, audio, a.num_speakers, a.threads)

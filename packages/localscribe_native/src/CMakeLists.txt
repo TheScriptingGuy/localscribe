@@ -36,12 +36,16 @@ endif()
 
 # On-device speaker recognition engine (ggml). Milestone 1 builds it only for
 # the desktop test tool; the Android library does not link it yet.
-#   cmake -S src -B build -DLOCALSCRIBE_BUILD_DIARIZE_CLI=ON
+#   cmake -S src -B build -DLOCALSCRIBE_BUILD_DIARIZE_CLI=ON [-DGGML_LLAMAFILE=ON]
+# (the bundled ggml leaves its llamafile matmul kernels off; on x86 desktop
+# they make segmentation about 1.5x faster)
 option(LOCALSCRIBE_BUILD_DIARIZE_CLI "Build the desktop diarize_cli test tool" OFF)
 if (LOCALSCRIBE_BUILD_DIARIZE_CLI)
     add_library(localscribe_diarize STATIC
+        diarize/fbank.cpp
         diarize/gguf_weights.cpp
-        diarize/seg_model.cpp)
+        diarize/seg_model.cpp
+        diarize/emb_model.cpp)
     target_include_directories(localscribe_diarize PUBLIC diarize)
     # ggml carries the include directories of ggml.h, ggml-cpu.h and gguf.h.
     target_link_libraries(localscribe_diarize PUBLIC ggml)
