@@ -22,6 +22,7 @@ struct DiarizeParams {
   float min_duration_off = 0.5f;   // seconds; shorter gaps within a speaker are closed
   float window_shift_ratio = 0.1f; // of the 10 s window
   int seg_batch = 4;               // windows per segmentation graph run
+  int emb_workers = 0;             // embeddings computed at once; 0 = one per thread
 };
 
 struct Turn {
@@ -31,6 +32,8 @@ struct Turn {
 
 struct Callbacks {
   // Overall progress 0..1 (segmentation first, then embeddings). May be null.
+  // Both callbacks can be called from several threads at once: keep them
+  // thread-safe (an atomic store / load is enough).
   std::function<void(float)> progress;
   // Polled between work items; return true to abort. May be null.
   std::function<bool()> cancelled;

@@ -39,6 +39,7 @@ add_subdirectory(${WHISPER_DIR} ${CMAKE_CURRENT_BINARY_DIR}/whisper.cpp EXCLUDE_
 # desktop test tool (below).
 set(DIARIZE_SOURCES
     diarize/ahc.cpp
+    diarize/conv3x3.cpp
     diarize/emb_model.cpp
     diarize/fbank.cpp
     diarize/gguf_weights.cpp

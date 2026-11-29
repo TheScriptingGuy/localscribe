@@ -37,6 +37,8 @@ namespace {
 struct Args {
   std::string cmd, model, emb_model, wav, out, pairs;
   int num_speakers = -1;
+  bool direct_conv = true;
+  int emb_workers = 0;
   int threads = 4, batch = 4, debug_stage = 0;
   double seconds = 0;
   double shift_ratio = 0.1;
@@ -52,6 +54,8 @@ bool parse(int argc, char **argv, Args &a) {
     else if (k == "--wav") a.wav = val();
     else if (k == "--out") a.out = val();
     else if (k == "--pairs") a.pairs = val();
+    else if (k == "--emb-workers") a.emb_workers = atoi(val());
+    else if (k == "--no-direct-conv") a.direct_conv = false;
     else if (k == "--emb-model") a.emb_model = val();
     else if (k == "--num-speakers") a.num_speakers = atoi(val());
     else if (k == "--threads") a.threads = atoi(val());
@@ -156,6 +160,7 @@ int cmd_emb(const Args &a) {
   lsd::EmbModel m;
   std::string err;
   if (!m.load(a.model, a.threads, err)) { fprintf(stderr, "load: %s\n", err.c_str()); return 1; }
+  m.set_direct_conv(a.direct_conv);
   lsd::FbankOptions fo;
   fo.sample_scale = m.fbank_sample_scale();
   lsd::Fbank fb(fo);
@@ -211,6 +216,7 @@ int cmd_diarize(const Args &a) {
   lsd::DiarizeParams p;
   p.num_speakers = a.num_speakers;
   p.seg_batch = a.batch;
+  p.emb_workers = a.emb_workers;
   lsd::Callbacks cb;
   std::vector<lsd::Turn> turns;
   t0 = now();

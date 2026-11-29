@@ -10,6 +10,7 @@
 #include "ggml-backend.h"
 #include "ggml-cpu.h"
 #include "ggml.h"
+#include "conv3x3.h"
 #include "ggml_util.h"
 #include "gguf_weights.h"
 
@@ -19,6 +20,7 @@ namespace {
 
 struct Conv {
   ggml_tensor *w = nullptr, *b = nullptr;
+  PackedConv3x3 packed;  // 3x3 stride-1 convolutions only (direct kernel)
 };
 
 struct Block {
@@ -29,21 +31,30 @@ struct Block {
 }  // namespace
 
 struct EmbModel::Impl {
-  ggml_backend_t backend = nullptr;
+  // A worker is one independent execution context (backend, compute buffer,
+  // custom-op storage). The weights are shared and read-only, so several
+  // workers can embed different segments at the same time.
+  struct Worker {
+    ggml_backend_t backend = nullptr;
+    ggml_gallocr_t galloc = nullptr;
+    Conv3x3Arena arena;
+    ~Worker() {
+      if (galloc) ggml_gallocr_free(galloc);
+      if (backend) ggml_backend_free(backend);
+    }
+  };
+  std::vector<std::unique_ptr<Worker>> workers;
   GgufWeights w;
-  ggml_gallocr_t galloc = nullptr;
-  int n_threads = 4;
+  int n_threads = 1;  // threads inside one graph computation
   int dim = 256, n_mels = 80, sample_rate = 16000;
   float stats_eps = 1e-8f;
   float sample_scale = 32768.f;
   Conv stem;
   std::vector<Block> blocks;
   ggml_tensor *seg_w = nullptr, *seg_b = nullptr, *mean_vec = nullptr;
+  bool direct = true;  // fused direct 3x3 kernel instead of im2col + matmul
+  Conv3x3Arena arena;
 
-  ~Impl() {
-    if (galloc) ggml_gallocr_free(galloc);
-    if (backend) ggml_backend_free(backend);
-  }
 
   bool load_tensors(std::string &err) {
     const std::vector<uint32_t> nblocks = w.u32_array("wespeaker.blocks");
@@ -69,14 +80,24 @@ struct EmbModel::Impl {
     seg_w = w.need("seg_1.weight", err);
     seg_b = w.need("seg_1.bias", err);
     mean_vec = w.need("mean_vec", err);
-    return err.empty();
+    if (!err.empty()) return false;
+    pack(stem);
+    for (Block &b : blocks) {
+      if (b.stride == 1) pack(b.conv1);
+      pack(b.conv2);
+    }
+    return true;
   }
+
+  static void pack(Conv &c) { pack_conv3x3(c.w, c.packed); }
 
   ggml_tensor *conv(ggml_context *ctx, const Conv &c, ggml_tensor *x, int stride, int pad) {
     return add_bias2d(ctx, conv2d(ctx, c.w, x, stride, pad), c.b);
   }
 
-  bool compute(const float *fbank, int T, float *out, std::string &err) {
+  bool compute(Worker &wk, const float *fbank, int T, float *out, std::string &err) {
+    ggml_backend_t backend = wk.backend;
+    Conv3x3Arena &arena = wk.arena;
     if (T < 9) {
       // the time axis shrinks 8x; with one frame left the unbiased variance is
       // 0/0, and the ONNX model returns NaN (sherpa-onnx drops such embeddings)
@@ -95,13 +116,25 @@ struct EmbModel::Impl {
     ggml_tensor *x = ggml_cont(ctx, ggml_transpose(ctx, in));       // [T, 80]
     x = ggml_reshape_4d(ctx, x, T, n_mels, 1, 1);
 
-    x = ggml_relu(ctx, conv(ctx, stem, x, 1, 1));
+    arena.clear();
+    const bool use_direct = direct;
+    x = use_direct ? conv3x3_fused(ctx, arena, &stem.packed, x, stem.b, nullptr, true)
+          : ggml_relu(ctx, conv(ctx, stem, x, 1, 1));
     for (const Block &b : blocks) {
       ggml_tensor *res = x;
-      ggml_tensor *y = ggml_relu(ctx, conv(ctx, b.conv1, x, b.stride, 1));
-      y = conv(ctx, b.conv2, y, 1, 1);
+      ggml_tensor *y;
+      if (b.stride == 1 && use_direct) {
+        y = conv3x3_fused(ctx, arena, &b.conv1.packed, x, b.conv1.b, nullptr, true);
+      } else {
+        y = ggml_relu(ctx, conv(ctx, b.conv1, x, b.stride, 1));
+      }
       if (b.shortcut.w) res = conv(ctx, b.shortcut, x, b.stride, 0);
-      x = ggml_relu(ctx, ggml_add(ctx, y, res));
+      if (use_direct) {
+        x = conv3x3_fused(ctx, arena, &b.conv2.packed, y, b.conv2.b, res, true);
+      } else {
+        y = conv(ctx, b.conv2, y, 1, 1);
+        x = ggml_relu(ctx, ggml_add(ctx, y, res));
+      }
     }
     // x: [T', F=10, C=256, 1]; statistics pooling over time (ne0)
     const int64_t Tp = x->ne[0];
@@ -117,8 +150,8 @@ struct EmbModel::Impl {
     ggml_set_output(emb);
     ggml_build_forward_expand(gf, emb);
 
-    if (!galloc) galloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend));
-    if (!ggml_gallocr_alloc_graph(galloc, gf)) {
+    if (!wk.galloc) wk.galloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend));
+    if (!ggml_gallocr_alloc_graph(wk.galloc, gf)) {
       ggml_free(ctx);
       err = "cannot allocate the embedding compute buffer";
       return false;
@@ -139,6 +172,8 @@ struct EmbModel::Impl {
 EmbModel::EmbModel() : impl_(new Impl) {}
 EmbModel::~EmbModel() = default;
 
+void EmbModel::set_direct_conv(bool on) { impl_->direct = on; }
+
 int EmbModel::dim() const { return impl_->dim; }
 int EmbModel::n_mels() const { return impl_->n_mels; }
 int EmbModel::sample_rate() const { return impl_->sample_rate; }
@@ -147,12 +182,12 @@ float EmbModel::fbank_sample_scale() const { return impl_->sample_scale; }
 bool EmbModel::load(const std::string &path, int n_threads, std::string &err) {
   Impl &m = *impl_;
   m.n_threads = std::max(1, n_threads);
-  m.backend = ggml_backend_cpu_init();
-  if (!m.backend) {
+  set_workers(1, m.n_threads);
+  if (!m.workers[0]->backend) {
     err = "cannot init the ggml CPU backend";
     return false;
   }
-  if (!m.w.load(path, "wespeaker-resnet34", m.backend, err)) return false;
+  if (!m.w.load(path, "wespeaker-resnet34", m.workers[0]->backend, err)) return false;
   m.dim = (int)m.w.u32("wespeaker.embedding_dim", m.dim);
   m.n_mels = (int)m.w.u32("wespeaker.n_mels", m.n_mels);
   m.sample_rate = (int)m.w.u32("wespeaker.sample_rate", m.sample_rate);
@@ -161,8 +196,25 @@ bool EmbModel::load(const std::string &path, int n_threads, std::string &err) {
   return m.load_tensors(err);
 }
 
-bool EmbModel::compute(const float *fbank, int n_frames, float *out, std::string &err) {
-  return impl_->compute(fbank, n_frames, out, err);
+void EmbModel::set_workers(int n_workers, int threads_per_worker) {
+  Impl &m = *impl_;
+  n_workers = std::max(1, n_workers);
+  m.n_threads = std::max(1, threads_per_worker);
+  while ((int)m.workers.size() > n_workers) m.workers.pop_back();
+  while ((int)m.workers.size() < n_workers) {
+    m.workers.emplace_back(new Impl::Worker);
+    m.workers.back()->backend = ggml_backend_cpu_init();
+  }
+}
+
+int EmbModel::n_workers() const { return (int)impl_->workers.size(); }
+
+bool EmbModel::compute(const float *fbank, int n_frames, float *out, std::string &err, int worker) {
+  if (worker < 0 || worker >= (int)impl_->workers.size()) {
+    err = "no such embedding worker";
+    return false;
+  }
+  return impl_->compute(*impl_->workers[worker], fbank, n_frames, out, err);
 }
 
 }  // namespace lsd

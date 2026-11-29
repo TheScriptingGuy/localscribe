@@ -5,12 +5,15 @@
 #include "pipeline.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <limits>
 #include <map>
+#include <mutex>
 #include <numeric>
+#include <thread>
 
 #include "ahc.h"
 #include "emb_model.h"
@@ -188,12 +191,14 @@ void compute_result(const std::vector<uint8_t> &final_labels, int num_frames, in
 struct Diarizer::Impl {
   SegModel seg;
   EmbModel emb;
+  int n_threads = 4;
 };
 
 Diarizer::Diarizer() : impl_(new Impl) {}
 Diarizer::~Diarizer() = default;
 
 bool Diarizer::load(const std::string &seg_path, const std::string &emb_path, int n_threads, std::string &err) {
+  impl_->n_threads = std::max(1, n_threads);
   return impl_->seg.load(seg_path, n_threads, err) && impl_->emb.load(emb_path, n_threads, err);
 }
 
@@ -282,36 +287,71 @@ bool Diarizer::run(const float *audio, long n, const DiarizeParams &p, const Cal
   }
   std::vector<Pair> pairs = chunk_speaker_pairs(labels, g);
 
-  // ---- 3. embeddings ---------------------------------------------------------
+  // ---- 3. embeddings -----------------------------------------------------------
+  // Several independent embedding graphs run at once (one thread each) rather
+  // than one graph on many threads: it scales better and is easy to cancel.
   FbankOptions fo;
   fo.sample_scale = emb.fbank_sample_scale();
-  Fbank fbank(fo);
+  const Fbank fbank(fo);
   const int dim = emb.dim();
-  std::vector<float> embs;
-  std::vector<int> valid;  // indexes into pairs
-  std::vector<float> samples, feats(0);
-  for (size_t k = 0; k < pairs.size(); ++k) {
-    if (cancelled()) {
-      err = "cancelled";
-      return false;
+  const int n_pairs = (int)pairs.size();
+  int n_workers = p.emb_workers > 0 ? p.emb_workers : impl_->n_threads;
+  n_workers = std::max(1, std::min(n_workers, n_pairs));
+  emb.set_workers(n_workers, n_workers == 1 ? impl_->n_threads : 1);
+  std::vector<float> all_embs((size_t)n_pairs * dim);
+  std::atomic<int> next{0}, done{0};
+  std::atomic<bool> stop{false};
+  std::mutex err_mu;
+  std::string first_err;
+  auto work = [&](int worker) {
+    std::vector<float> samples, feats;
+    while (!stop.load()) {
+      const int k = next.fetch_add(1);
+      if (k >= n_pairs) break;
+      if (cancelled()) {
+        stop = true;
+        break;
+      }
+      samples.clear();
+      for (const auto &r : pairs[k].samples) {
+        const long end = std::min<long>(r.second, n);
+        if (end > r.first) samples.insert(samples.end(), audio + r.first, audio + end);
+      }
+      fbank.compute(samples.data(), (long)samples.size(), feats);
+      std::string e;
+      if (!emb.compute(feats.data(), fbank.num_frames((long)samples.size()), &all_embs[(size_t)k * dim], e, worker)) {
+        std::lock_guard<std::mutex> lock(err_mu);
+        if (first_err.empty()) first_err = e;
+        stop = true;
+        break;
+      }
+      progress(kSegShare + (1.f - kSegShare) * (float)(done.fetch_add(1) + 1) / n_pairs);
     }
-    samples.clear();
-    for (const auto &r : pairs[k].samples) {
-      const long end = std::min<long>(r.second, n);
-      if (end > r.first) samples.insert(samples.end(), audio + r.first, audio + end);
-    }
-    fbank.compute(samples.data(), (long)samples.size(), feats);
-    const size_t at = embs.size();
-    embs.resize(at + dim);
-    if (!emb.compute(feats.data(), fbank.num_frames((long)samples.size()), &embs[at], err)) return false;
+  };
+  if (n_workers == 1) {
+    work(0);
+  } else {
+    std::vector<std::thread> threads;
+    for (int w = 0; w < n_workers; ++w) threads.emplace_back(work, w);
+    for (std::thread &t : threads) t.join();
+  }
+  if (!first_err.empty()) {
+    err = first_err;
+    return false;
+  }
+  if (cancelled()) {
+    err = "cancelled";
+    return false;
+  }
+  std::vector<float> embs;  // valid embeddings only (sherpa drops NaN ones)
+  std::vector<int> valid;   // indexes into pairs
+  for (int k = 0; k < n_pairs; ++k) {
+    const float *row = &all_embs[(size_t)k * dim];
     bool nan = false;
-    for (int j = 0; j < dim; ++j) nan |= std::isnan(embs[at + j]);
-    if (nan) {
-      embs.resize(at);
-    } else {
-      valid.push_back((int)k);
-    }
-    progress(kSegShare + (1.f - kSegShare) * (float)(k + 1) / pairs.size());
+    for (int q = 0; q < dim; ++q) nan |= std::isnan(row[q]);
+    if (nan) continue;
+    embs.insert(embs.end(), row, row + dim);
+    valid.push_back(k);
   }
   if (valid.empty()) return true;  // sherpa: "No speakers found"
 
