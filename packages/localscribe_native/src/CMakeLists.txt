@@ -34,7 +34,7 @@ endif()
 # ggml's llamafile matmul kernels (NEON on arm64) are off in the bundled ggml.
 # On this branch they are on for Android so the speaker networks (and whisper)
 # can be measured on a phone; -DLOCALSCRIBE_ANDROID_LLAMAFILE=OFF turns them off.
-option(LOCALSCRIBE_ANDROID_LLAMAFILE "Android: build ggml with its llamafile matmul kernels" ON)
+option(LOCALSCRIBE_ANDROID_LLAMAFILE "Android: build ggml with its llamafile matmul kernels" OFF)
 if (ANDROID)
     set(GGML_LLAMAFILE ${LOCALSCRIBE_ANDROID_LLAMAFILE} CACHE BOOL "" FORCE)
 endif()
