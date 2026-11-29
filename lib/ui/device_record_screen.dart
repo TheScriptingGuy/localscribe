@@ -16,6 +16,7 @@ import '../services/ble/plaud_device.dart';
 import '../services/ble/plaud_import.dart';
 import '../services/library/recording_store.dart';
 import 'format.dart';
+import 'plaud_errors.dart';
 import 'record_widgets.dart';
 import 'theme.dart';
 
@@ -133,7 +134,7 @@ class _DeviceRecordScreenState extends State<DeviceRecordScreen> {
       await RecordingService.stopWork(_workOwner).catchError((_) {});
       setState(() {
         _starting = false;
-        _error = _session.message;
+        _error = plaudSessionMessage(_session);
       });
       return;
     }
@@ -187,7 +188,8 @@ class _DeviceRecordScreenState extends State<DeviceRecordScreen> {
       _photos[marker.id] = File(shot.path);
       _add(_Entry(marker));
     } catch (e) {
-      if (mounted) setState(() => _error = 'Could not take a photo: $e');
+      debugPrint('Could not take a photo: $e');
+      if (mounted) setState(() => _error = 'Could not take a photo.');
     }
   }
 
@@ -252,7 +254,7 @@ class _DeviceRecordScreenState extends State<DeviceRecordScreen> {
       setState(() {
         _stopping = false;
         _recording = false;
-        _error = '${_session.message}\n\nThe recording stays on the recorder; '
+        _error = '${plaudSessionMessage(_session)}\n\nThe recording stays on the recorder; '
             'sync it later from Plaud devices.';
       });
       return;

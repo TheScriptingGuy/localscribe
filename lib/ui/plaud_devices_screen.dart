@@ -23,6 +23,7 @@ import '../services/ble/plaud_import.dart';
 import '../services/library/recording_store.dart';
 import '../services/plaud/plaud_auth.dart';
 import '../services/plaud/plaud_cloud_api.dart';
+import 'plaud_errors.dart';
 import 'plaud_import_screen.dart';
 import 'theme.dart';
 
@@ -140,12 +141,13 @@ class _PlaudDevicesScreenState extends State<PlaudDevicesScreen> {
           content: Text('Signed in as $email — paired ${devs.length} '
               'Plaud device(s)')));
     } catch (e) {
+      debugPrint('Plaud sign-in failed: $e');
       // Don't let the password manager save credentials that just failed.
       TextInput.finishAutofillContext(shouldSave: false);
       if (!mounted) return;
       setState(() {
         _busy = false;
-        _error = '$e';
+        _error = describePlaudError(e);
       });
     }
   }
@@ -244,11 +246,12 @@ class _PlaudDevicesScreenState extends State<PlaudDevicesScreen> {
         } on PlaudSessionExpired catch (e) {
           // No point trying the remaining files with a dead sign-in.
           failed++;
-          firstError ??= '$e';
+          firstError ??= describePlaudError(e);
           break;
         } catch (e) {
+          debugPrint('Plaud cloud recording ${r.id} failed: $e');
           failed++;
-          firstError ??= '$e';
+          firstError ??= describePlaudError(e);
         }
       }
       if (!mounted) return;
@@ -261,10 +264,11 @@ class _PlaudDevicesScreenState extends State<PlaudDevicesScreen> {
               ? 'Plaud cloud: nothing new'
               : 'Synced $saved recording(s) from Plaud cloud')));
     } catch (e) {
+      debugPrint('Plaud cloud sync failed: $e');
       if (!mounted) return;
       setState(() {
         _busy = false;
-        _error = '$e';
+        _error = describePlaudError(e);
       });
     }
   }
@@ -832,9 +836,6 @@ class _MfaDialogState extends State<_MfaDialog> {
         RegExp(r'expire|invalid', caseSensitive: false).hasMatch(t);
   }
 
-  bool _isNetworkError(Object e) =>
-      (e is DioException && e.response == null) || e is SocketException;
-
   bool _isCodeExpired(Object e) =>
       (e is PlaudApiException && e.status == -2100) ||
       RegExp(r'expired', caseSensitive: false).hasMatch('$e');
@@ -863,8 +864,8 @@ class _MfaDialogState extends State<_MfaDialog> {
       }
       setState(() {
         _sending = false;
-        if (_isNetworkError(e)) {
-          _error = "Couldn't reach Plaud. Check your connection.";
+        if (isPlaudNetworkError(e) || isPlaudRateLimit(e)) {
+          _error = describePlaudError(e);
         } else {
           // Typically a resend cooldown or a transient failure; let the user
           // retry shortly instead of hammering the endpoint.
@@ -901,8 +902,8 @@ class _MfaDialogState extends State<_MfaDialog> {
       }
       setState(() {
         _verifying = false;
-        if (_isNetworkError(e)) {
-          _error = "Couldn't reach Plaud. Check your connection.";
+        if (isPlaudNetworkError(e) || isPlaudRateLimit(e)) {
+          _error = describePlaudError(e);
         } else if (_method == 'email' && _isCodeExpired(e)) {
           _error = 'That code has expired. Tap Resend code.';
         } else {

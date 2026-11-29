@@ -9,6 +9,7 @@ import '../services/ble/plaud_device.dart';
 import '../services/ble/plaud_import.dart';
 import '../services/library/recording_store.dart';
 import 'plaud_devices_screen.dart';
+import 'plaud_errors.dart';
 import 'theme.dart';
 
 /// Import recordings straight from the user's Plaud recorder over BLE — no
@@ -173,7 +174,7 @@ class _PlaudImportScreenState extends State<PlaudImportScreen> {
               Text(_statusLabel(_session.status),
                   style: const TextStyle(fontWeight: FontWeight.w700)),
               const SizedBox(width: 8),
-              Expanded(child: Text(_session.message,
+              Expanded(child: Text(plaudSessionMessage(_session),
                   style: TextStyle(color: context.colors.muted))),
             ]),
             if (_running &&

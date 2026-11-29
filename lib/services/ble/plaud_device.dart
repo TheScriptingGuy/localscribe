@@ -74,6 +74,11 @@ class PlaudDeviceSession extends ChangeNotifier {
 
   final List<String> log = [];
 
+  /// The exception behind the last [PlaudStatus.error], so the UI can word it
+  /// for people (`describePlaudError`) while [message] and [log] keep the raw
+  /// text for diagnosis. Null when the last run did not fail.
+  Object? lastError;
+
   bool _syncing = false;
   bool _cancelled = false;
   bool _disposeAfterSync = false;
@@ -125,6 +130,7 @@ class PlaudDeviceSession extends ChangeNotifier {
       required Future<void> Function(PlaudDownload d) onFile}) async {
     _syncing = true;
     _cancelled = false;
+    lastError = null;
     _cancelSignal = Completer<void>();
     savedCount = failedCount = fileIndex = fileCount = 0;
     currentFileId = null;
@@ -195,6 +201,7 @@ class PlaudDeviceSession extends ChangeNotifier {
       _set(PlaudStatus.idle, 'Cancelled. $savedCount recording(s) saved.');
     } catch (e) {
       _log('ERROR $e');
+      lastError = e;
       _set(PlaudStatus.error, '$e');
     } finally {
       progress = null;
@@ -498,6 +505,7 @@ class PlaudDeviceSession extends ChangeNotifier {
   ///
   /// Returns false (with [message] set) if it could not start.
   Future<bool> startRecording(PlaudAccount cred, PlaudDeviceCred dev) async {
+    lastError = null;
     try {
       final priv = PlaudCrypto.privateKeyFromPem(cred.rsaPrivateKeyPem!);
       final cmds = await _open(cred, dev);
@@ -562,6 +570,7 @@ class PlaudDeviceSession extends ChangeNotifier {
       return true;
     } catch (e) {
       _log('ERROR $e');
+      lastError = e;
       _set(PlaudStatus.error, '$e');
       await _endLive();
       await _cleanup();
@@ -621,6 +630,7 @@ class PlaudDeviceSession extends ChangeNotifier {
       return result;
     } catch (e) {
       _log('ERROR $e');
+      lastError = e;
       _set(PlaudStatus.error, '$e');
       return null;
     } finally {
