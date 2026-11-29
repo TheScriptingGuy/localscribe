@@ -47,6 +47,7 @@ class _PlaudDevicesScreenState extends State<PlaudDevicesScreen> {
 
   bool _busy = false;
   bool _adding = false;
+  bool _showPassword = false;
   bool _scanning = false;
   String? _error;
   final Set<String> _nearbyIds = {};
@@ -161,6 +162,7 @@ class _PlaudDevicesScreenState extends State<PlaudDevicesScreen> {
       setState(() {
         _busy = false;
         _adding = false;
+        _showPassword = false;
       });
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text('Signed in as $email — paired ${devs.length} '
@@ -508,14 +510,25 @@ class _PlaudDevicesScreenState extends State<PlaudDevicesScreen> {
                 const SizedBox(height: 8),
                 TextField(
                   controller: _passwordCtrl,
-                  obscureText: true,
+                  obscureText: !_showPassword,
                   autocorrect: false,
                   enableSuggestions: false,
                   textInputAction: TextInputAction.done,
                   autofillHints: const [AutofillHints.password],
                   onSubmitted: (_) => _busy ? null : _signIn(),
-                  decoration: const InputDecoration(
-                      labelText: 'Password', border: OutlineInputBorder()),
+                  decoration: InputDecoration(
+                    labelText: 'Password',
+                    border: const OutlineInputBorder(),
+                    suffixIcon: IconButton(
+                      tooltip:
+                          _showPassword ? 'Hide password' : 'Show password',
+                      icon: Icon(_showPassword
+                          ? Icons.visibility_off_outlined
+                          : Icons.visibility_outlined),
+                      onPressed: () =>
+                          setState(() => _showPassword = !_showPassword),
+                    ),
+                  ),
                 ),
               ],
             ),
