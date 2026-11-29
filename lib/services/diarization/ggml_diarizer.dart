@@ -64,6 +64,8 @@ class GgmlDiarizer implements Diarizer {
           '${(watch.elapsedMilliseconds / 1000).toStringAsFixed(2)} s '
           '(decode ${result.decodeSeconds.toStringAsFixed(2)} s, '
           '${result.samples / 16000} s of audio)');
+      // ignore: avoid_print
+      print('[speakers] ggml turns: ${_describe(rows)}');
       return [for (final r in rows) SpeakerTurn(r[0], r[1], 'v${r[2].toInt()}')];
     } on WhisperException catch (e) {
       throw AiException(e.cancelled ? 'Cancelled' : e.message,
@@ -110,3 +112,9 @@ _Result _diarizeSync(String seg, String emb, String audio, String pcm,
   );
   return _Result(turns, samples, decode.elapsedMilliseconds / 1000);
 }
+
+/// "start-end:speaker ..." for the logs (compare engines).
+String _describe(List<List<double>> rows) => [
+      for (final r in rows)
+        '${r[0].toStringAsFixed(2)}-${r[1].toStringAsFixed(2)}:${r[2].toInt()}'
+    ].join(' ');
