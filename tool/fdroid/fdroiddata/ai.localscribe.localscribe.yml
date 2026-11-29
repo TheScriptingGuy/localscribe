@@ -37,6 +37,10 @@ Builds:
       - $$flutter$$/bin/flutter pub get
     scandelete:
       - .pub-cache
+      - packages/localscribe_native/third_party/whisper.cpp/bindings
+      - packages/localscribe_native/third_party/whisper.cpp/examples
+      - packages/localscribe_native/third_party/whisper.cpp/models
+      - packages/localscribe_llm/third_party/llama.cpp/examples
     build:
       - export PUB_CACHE=$(pwd)/.pub-cache
       - $$flutter$$/bin/flutter build apk --release --split-per-abi --target-platform=android-arm64
@@ -64,14 +68,18 @@ Builds:
       - $$flutter$$/bin/flutter pub get
     scandelete:
       - .pub-cache
+      - packages/localscribe_native/third_party/whisper.cpp/bindings
+      - packages/localscribe_native/third_party/whisper.cpp/examples
+      - packages/localscribe_native/third_party/whisper.cpp/models
+      - packages/localscribe_llm/third_party/llama.cpp/examples
     build:
       - export PUB_CACHE=$(pwd)/.pub-cache
       - $$flutter$$/bin/flutter build apk --release --split-per-abi --target-platform=android-x64
         --build-number=3
     ndk: r28c
 
-AutoUpdateMode: Version
-UpdateCheckMode: Static
+AutoUpdateMode: None
+UpdateCheckMode: None
 VercodeOperation:
   - 2000 + %c
   - 4000 + %c
