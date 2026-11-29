@@ -1,0 +1,1 @@
+Plaud: sign in with two-step verification (authenticator app or email code). Sign-in is renewed automatically. Sync shows real progress, saves each recording as it arrives and can be cancelled. Recorder cards show battery and charging. Clearer error messages, a show-password toggle, and a smaller download.
