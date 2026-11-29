@@ -171,7 +171,7 @@ class _OptionsScreenState extends State<OptionsScreen> {
                 sp.onDevice = v;
                 settings.save();
               },
-              onDeviceLabel: 'On-device (sherpa-onnx)',
+              onDeviceLabel: 'On-device',
             ),
             const SizedBox(height: 8),
             DropdownButtonFormField<int>(
@@ -190,13 +190,13 @@ class _OptionsScreenState extends State<OptionsScreen> {
                 settings.save();
               },
             ),
-            if (sp.onDevice && localDiarizerAvailable)
-              _speakerModelsTile(context)
-            else if (sp.onDevice)
-              const _Hint(
-                  'On-device speaker recognition is not part of this build '
-                  '(F-Droid only ships libraries it builds itself). Switch to '
-                  'a custom API URL, or use the GitHub build.')
+            if (sp.onDevice) ...[
+              if (localDiarizerAvailable) _engineDropdown(sp, settings),
+              _speakerModelsTile(
+                  context,
+                  effectiveSpeakerEngine(sp,
+                      sherpaAvailable: localDiarizerAvailable)),
+            ]
             else ...[
               _field('Speaker API URL', sp.remote.baseUrl,
                   hint: 'http://192.168.1.20:8090',
@@ -253,6 +253,18 @@ class _OptionsScreenState extends State<OptionsScreen> {
                 'server, vLLM, OpenRouter, Groq — just change the base URL.'),
           ] else
             _llmModelTile(context, n),
+          const Divider(height: 40),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.info_outline),
+            title: const Text('About and licences'),
+            subtitle: const Text('Open-source licences and model credits'),
+            onTap: () => showLicensePage(
+              context: context,
+              applicationName: 'LocalScribe',
+              applicationLegalese: 'MIT licence.\n\n$speakerModelAttribution',
+            ),
+          ),
           const SizedBox(height: 24),
           FilledButton.icon(
             onPressed: () async {
@@ -312,32 +324,57 @@ class _OptionsScreenState extends State<OptionsScreen> {
     );
   }
 
-  Widget _speakerModelsTile(BuildContext context) {
+  /// Developer option: which on-device engine recognises speakers.
+  Widget _engineDropdown(SpeakerConfig sp, Settings settings) => Padding(
+        padding: const EdgeInsets.only(top: 12),
+        child: DropdownButtonFormField<SpeakerEngine>(
+          initialValue: sp.engine ?? SpeakerEngine.sherpa,
+          decoration: const InputDecoration(
+              labelText: 'Speaker recognition engine (advanced)'),
+          items: [
+            for (final e in SpeakerEngine.values)
+              DropdownMenuItem(
+                  value: e,
+                  child: Text(e == SpeakerEngine.sherpa
+                      ? '${e.label} (default)'
+                      : e.label)),
+          ],
+          onChanged: (v) {
+            if (v == null) return;
+            setState(() => sp.engine = v);
+            settings.save();
+          },
+        ),
+      );
+
+  Widget _speakerModelsTile(BuildContext context, SpeakerEngine engine) {
     final m = context.watch<SpeakerModelManager>();
-    final error = m.ready || m.downloading ? null : m.error;
+    final ready = m.ready(engine);
+    final downloading = m.downloading(engine);
+    final error = ready || downloading ? null : m.error(engine);
     final String status;
     final Widget trailing;
-    if (m.ready) {
-      status = '${formatBytes(m.totalBytes)} · audio stays on this phone';
+    if (ready) {
+      status = '${formatBytes(m.totalBytes(engine))} · audio stays on this phone';
       trailing = IconButton(
         tooltip: 'Delete',
         icon: const Icon(Icons.delete_outline),
-        onPressed: m.deleteAll,
+        onPressed: () => m.deleteAll(engine),
       );
-    } else if (m.downloading) {
-      status = 'Downloading ${(m.progress * 100).floor()}%';
+    } else if (downloading) {
+      status = 'Downloading ${(m.progress(engine) * 100).floor()}%';
       trailing = IconButton(
         tooltip: 'Stop',
         icon: const Icon(Icons.close),
-        onPressed: m.cancelAll,
+        onPressed: () => m.cancelAll(engine),
       );
     } else {
       status = error ??
-          '${formatBytes(m.totalBytes)} · download once, then works offline';
+          '${formatBytes(m.totalBytes(engine))} · download once, then works offline';
       trailing = IconButton(
         tooltip: 'Download',
         icon: const Icon(Icons.download),
-        onPressed: m.downloadAll,
+        onPressed: () => m.downloadAll(engine),
       );
     }
     return Card(
@@ -347,8 +384,8 @@ class _OptionsScreenState extends State<OptionsScreen> {
         children: [
           ListTile(
             leading: Icon(
-                m.ready ? Icons.record_voice_over : Icons.download_outlined),
-            title: Text(m.ready ? 'Speaker models ready' : 'Speaker models'),
+                ready ? Icons.record_voice_over : Icons.download_outlined),
+            title: Text(ready ? 'Speaker models ready' : 'Speaker models'),
             subtitle: Text(
               status,
               style: error != null
@@ -357,10 +394,10 @@ class _OptionsScreenState extends State<OptionsScreen> {
             ),
             trailing: trailing,
           ),
-          if (m.downloading)
+          if (downloading)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-              child: LinearProgressIndicator(value: m.progress),
+              child: LinearProgressIndicator(value: m.progress(engine)),
             ),
         ],
       ),

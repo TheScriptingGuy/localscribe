@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -192,6 +193,7 @@ struct Diarizer::Impl {
   SegModel seg;
   EmbModel emb;
   int n_threads = 4;
+  DiarizeStats stats;
 };
 
 Diarizer::Diarizer() : impl_(new Impl) {}
@@ -202,9 +204,18 @@ bool Diarizer::load(const std::string &seg_path, const std::string &emb_path, in
   return impl_->seg.load(seg_path, n_threads, err) && impl_->emb.load(emb_path, n_threads, err);
 }
 
+const DiarizeStats &Diarizer::stats() const { return impl_->stats; }
+
+namespace {
+double seconds_since(std::chrono::steady_clock::time_point t) {
+  return std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count();
+}
+}  // namespace
+
 bool Diarizer::run(const float *audio, long n, const DiarizeParams &p, const Callbacks &cb,
                    std::vector<Turn> &turns, std::string &err) {
   turns.clear();
+  impl_->stats = DiarizeStats();
   if (n <= 0) return true;
   SegModel &seg = impl_->seg;
   EmbModel &emb = impl_->emb;
@@ -225,6 +236,7 @@ bool Diarizer::run(const float *audio, long n, const DiarizeParams &p, const Cal
   constexpr float kSegShare = 0.15f;
 
   // ---- 1. segmentation -------------------------------------------------
+  auto t_seg = std::chrono::steady_clock::now();
   std::vector<long> starts;
   if (n <= sc.window_size) {
     starts.push_back(0);
@@ -268,6 +280,9 @@ bool Diarizer::run(const float *audio, long n, const DiarizeParams &p, const Cal
     }
   }
 
+  impl_->stats.windows = num_chunks;
+  impl_->stats.segmentation_s = seconds_since(t_seg);
+
   // ---- one window: no clustering (sherpa's HandleOneChunkSpecialCase) -----
   if (num_chunks == 1) {
     const Labels &lab = labels[0];
@@ -290,6 +305,7 @@ bool Diarizer::run(const float *audio, long n, const DiarizeParams &p, const Cal
   // ---- 3. embeddings -----------------------------------------------------------
   // Several independent embedding graphs run at once (one thread each) rather
   // than one graph on many threads: it scales better and is easy to cancel.
+  auto t_emb = std::chrono::steady_clock::now();
   FbankOptions fo;
   fo.sample_scale = emb.fbank_sample_scale();
   const Fbank fbank(fo);
@@ -343,6 +359,8 @@ bool Diarizer::run(const float *audio, long n, const DiarizeParams &p, const Cal
     err = "cancelled";
     return false;
   }
+  impl_->stats.embeddings = n_pairs;
+  impl_->stats.embeddings_s = seconds_since(t_emb);
   std::vector<float> embs;  // valid embeddings only (sherpa drops NaN ones)
   std::vector<int> valid;   // indexes into pairs
   for (int k = 0; k < n_pairs; ++k) {
@@ -356,6 +374,7 @@ bool Diarizer::run(const float *audio, long n, const DiarizeParams &p, const Cal
   if (valid.empty()) return true;  // sherpa: "No speakers found"
 
   // ---- 4. clustering, relabel, per-frame speakers -------------------------------
+  auto t_cl = std::chrono::steady_clock::now();
   const std::vector<int> cl = cluster_complete_linkage(embs.data(), (int)valid.size(), dim, p.num_speakers, p.threshold);
   const int max_cluster = *std::max_element(cl.begin(), cl.end());
   const int K = max_cluster + 1;
@@ -393,6 +412,7 @@ bool Diarizer::run(const float *audio, long n, const DiarizeParams &p, const Cal
     for (int q = 0; q < k; ++q) final_labels[(size_t)f * K + order[q]] = 1;
   }
   compute_result(final_labels, out_frames, K, g, p, turns);
+  impl_->stats.clustering_s = seconds_since(t_cl);
   progress(1.f);
   return true;
 }

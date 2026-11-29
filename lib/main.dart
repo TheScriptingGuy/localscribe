@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show LicenseEntryWithLineBreaks, LicenseRegistry;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -22,6 +23,11 @@ import 'ui/theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  LicenseRegistry.addLicense(() async* {
+    yield const LicenseEntryWithLineBreaks(
+        ['pyannote segmentation 3.0', 'WeSpeaker ResNet34-LM'],
+        speakerModelAttribution);
+  });
 
   // Release builds can't write Dart errors to logcat, so persist any unhandled
   // Flutter error to app-private external storage (readable via adb).

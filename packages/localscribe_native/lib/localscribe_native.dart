@@ -20,6 +20,10 @@ typedef _TranscribeDart = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>,
     Pointer<Utf8>, Pointer<Utf8>, int, Pointer<Float>, int, Pointer<Void>);
 typedef _DecodeFn = Pointer<Utf8> Function(
     Pointer<Utf8>, Pointer<Utf8>, Pointer<Void>);
+typedef _DiarizeC = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>,
+    Pointer<Utf8>, Int32, Int32, Pointer<Void>);
+typedef _DiarizeDart = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>,
+    Pointer<Utf8>, int, int, Pointer<Void>);
 
 final class _Bindings {
   _Bindings(DynamicLibrary lib)
@@ -42,7 +46,8 @@ final class _Bindings {
         systemInfo = lib.lookupFunction<Pointer<Utf8> Function(),
             Pointer<Utf8> Function()>('ls_system_info'),
         transcribe =
-            lib.lookupFunction<_TranscribeC, _TranscribeDart>('ls_transcribe');
+            lib.lookupFunction<_TranscribeC, _TranscribeDart>('ls_transcribe'),
+        diarize = lib.lookupFunction<_DiarizeC, _DiarizeDart>('ls_diarize');
 
   final Pointer<Void> Function() jobNew;
   final int Function(Pointer<Void>) jobProgress;
@@ -54,6 +59,7 @@ final class _Bindings {
   final void Function(Pointer<Utf8>) freeString;
   final Pointer<Utf8> Function() systemInfo;
   final _TranscribeDart transcribe;
+  final _DiarizeDart diarize;
 }
 
 _Bindings? _cached;
@@ -151,6 +157,41 @@ class LocalScribeNative {
       return (map['samples'] as num).toInt();
     } finally {
       malloc.free(a);
+      malloc.free(pcm);
+    }
+  }
+
+  /// Speaker recognition with the ggml engine on the 16 kHz mono PCM that
+  /// [decodeToPcmSync] wrote to [pcmPath]. Returns `[start s, end s, speaker]`
+  /// rows. [numSpeakers] <= 0 detects the number. Progress (0.12–1.0) goes to
+  /// the job at [jobAddress]; cancelling that job stops the work between
+  /// embeddings and throws [WhisperException] with `cancelled`. Blocking: call
+  /// from a background isolate.
+  static List<List<double>> diarizeSync({
+    required String segmentationModel,
+    required String embeddingModel,
+    required String pcmPath,
+    required int numSpeakers,
+    required int threads,
+    required int jobAddress,
+  }) {
+    final seg = segmentationModel.toNativeUtf8();
+    final emb = embeddingModel.toNativeUtf8();
+    final pcm = pcmPath.toNativeUtf8();
+    try {
+      final r = _bindings.diarize(
+          seg, emb, pcm, numSpeakers, threads, Pointer.fromAddress(jobAddress));
+      final json = r.toDartString();
+      _bindings.freeString(r);
+      final map = jsonDecode(json) as Map;
+      if (map['error'] != null) throw WhisperException(map['error'].toString());
+      return [
+        for (final t in map['turns'] as List)
+          [for (final v in t as List) (v as num).toDouble()],
+      ];
+    } finally {
+      malloc.free(seg);
+      malloc.free(emb);
       malloc.free(pcm);
     }
   }

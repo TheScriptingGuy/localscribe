@@ -4,9 +4,12 @@ import '../ai/ai_types.dart';
 import '../transcription/transcriber.dart';
 import 'diarizer.dart';
 
-/// F-Droid build: on-device speaker recognition is left out. sherpa-onnx
-/// ships prebuilt onnxruntime libraries, and F-Droid only distributes code
-/// it builds from source. The remote speaker API still works.
+/// F-Droid build: the sherpa-onnx engine is left out (it ships prebuilt
+/// onnxruntime libraries, and F-Droid only distributes code it builds from
+/// source). On-device speaker recognition uses the ggml engine instead
+/// (ggml_diarizer.dart, built from source in liblocalscribe_native), which
+/// becomes the only and default engine: AiFactory never creates this class
+/// when [localDiarizerAvailable] is false.
 ///
 /// tool/fdroid/prepare.sh copies this over lib/services/diarization/
 /// local_diarizer.dart; keep the public API (class, constructor, constant)
@@ -30,8 +33,7 @@ class LocalDiarizer implements Diarizer {
     void Function(double progress)? onProgress,
     CancelSignal? cancel,
   }) async {
-    throw AiException('On-device speaker recognition is not part of the '
-        'F-Droid build. Use a custom speaker API in Options > Speaker '
-        'recognition instead.');
+    throw AiException('The sherpa-onnx engine is not part of the F-Droid '
+        'build. Speaker recognition uses the ggml engine.');
   }
 }

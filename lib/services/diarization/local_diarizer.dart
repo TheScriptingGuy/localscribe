@@ -58,6 +58,7 @@ class LocalDiarizer implements Diarizer {
         ? null
         : Timer.periodic(const Duration(milliseconds: 400),
             (_) => onProgress(job.progress));
+    final watch = Stopwatch()..start();
     try {
       final rows = await _runInIsolate(
         segmentationModel.path,
@@ -71,6 +72,9 @@ class LocalDiarizer implements Diarizer {
       if (cancel?.isCancelled ?? false) {
         throw AiException('Cancelled', cancelled: true);
       }
+      // ignore: avoid_print
+      print('[speakers] sherpa-onnx: ${rows.length} turns in '
+          '${(watch.elapsedMilliseconds / 1000).toStringAsFixed(2)} s');
       return [for (final r in rows) SpeakerTurn(r[0], r[1], 'v${r[2].toInt()}')];
     } on WhisperException catch (e) {
       throw AiException(e.cancelled ? 'Cancelled' : e.message,

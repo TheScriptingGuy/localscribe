@@ -39,6 +39,12 @@ struct Callbacks {
   std::function<bool()> cancelled;
 };
 
+// Where the time of the last run() went.
+struct DiarizeStats {
+  double segmentation_s = 0, embeddings_s = 0, clustering_s = 0;
+  int windows = 0, embeddings = 0;
+};
+
 class Diarizer {
  public:
   Diarizer();
@@ -51,6 +57,8 @@ class Diarizer {
   // 16 kHz mono float samples in [-1, 1]. Turns are sorted by start time, then
   // speaker. On failure returns false with err set; err == "cancelled" when
   // the callbacks asked to stop. Silence yields an empty list.
+  const DiarizeStats &stats() const;
+
   bool run(const float *audio, long n_samples, const DiarizeParams &params, const Callbacks &cb,
            std::vector<Turn> &turns, std::string &err);
 

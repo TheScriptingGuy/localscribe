@@ -1,5 +1,6 @@
 import '../../models/ai_config.dart';
 import '../diarization/diarizer.dart';
+import '../diarization/ggml_diarizer.dart';
 import '../diarization/local_diarizer.dart';
 import '../diarization/remote_diarizer.dart';
 import '../models/llm_models.dart';
@@ -35,9 +36,17 @@ class AiFactory {
   static Diarizer diarizer(SpeakerConfig c,
       {required SpeakerModelManager models}) {
     if (c.onDevice) {
-      if (!models.ready) {
+      final engine =
+          effectiveSpeakerEngine(c, sherpaAvailable: localDiarizerAvailable);
+      if (!models.ready(engine)) {
         throw AiException('Speaker models are not downloaded yet. Open '
             'Options > Speaker recognition to download them.');
+      }
+      if (engine == SpeakerEngine.ggml) {
+        return GgmlDiarizer(
+          segmentationModel: models.fileOf(ggmlSegmentationModel),
+          embeddingModel: models.fileOf(ggmlEmbeddingModel),
+        );
       }
       return LocalDiarizer(
         segmentationModel: models.fileOf(speakerSegmentationModel),

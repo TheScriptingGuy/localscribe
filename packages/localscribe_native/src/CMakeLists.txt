@@ -31,6 +31,14 @@ if (LOCALSCRIBE_BUILD_DIARIZE_CLI AND NOT ANDROID)
     set(GGML_LLAMAFILE ON CACHE BOOL "" FORCE)
 endif()
 
+# ggml's llamafile matmul kernels (NEON on arm64) are off in the bundled ggml.
+# On this branch they are on for Android so the speaker networks (and whisper)
+# can be measured on a phone; -DLOCALSCRIBE_ANDROID_LLAMAFILE=OFF turns them off.
+option(LOCALSCRIBE_ANDROID_LLAMAFILE "Android: build ggml with its llamafile matmul kernels" ON)
+if (ANDROID)
+    set(GGML_LLAMAFILE ${LOCALSCRIBE_ANDROID_LLAMAFILE} CACHE BOOL "" FORCE)
+endif()
+
 set(WHISPER_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/whisper.cpp)
 add_subdirectory(${WHISPER_DIR} ${CMAKE_CURRENT_BINARY_DIR}/whisper.cpp EXCLUDE_FROM_ALL)
 

@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -542,8 +543,13 @@ LS_API char *ls_diarize(const char *seg_model, const char *emb_model, const char
     fclose(f);
 
     if (job->cancel.load()) return json_error("cancelled");
+    const auto t_start = std::chrono::steady_clock::now();
+    auto secs = [&] {
+        return std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
+    };
     lsd::Diarizer diarizer;
     if (!diarizer.load(seg_model, emb_model, n_threads, err)) return json_error(err);
+    const double t_load = secs();
     job->progress = 120;
 
     lsd::DiarizeParams params;
@@ -555,6 +561,11 @@ LS_API char *ls_diarize(const char *seg_model, const char *emb_model, const char
     if (!diarizer.run(audio.data(), n, params, cb, turns, err)) {
         return json_error(job->cancel.load() ? "cancelled" : err);
     }
+    const lsd::DiarizeStats &st = diarizer.stats();
+    LOGI("diarize: %.1f s of audio, %zu turns; load %.2f s, segmentation %.2f s (%d windows), "
+         "embeddings %.2f s (%d), clustering %.2f s, total %.2f s, %d threads",
+         (double)n / kRate, turns.size(), t_load, st.segmentation_s, st.windows, st.embeddings_s,
+         st.embeddings, st.clustering_s, secs(), n_threads);
     std::string out = "{\"turns\":[";
     char buf[96];
     for (size_t i = 0; i < turns.size(); ++i) {

@@ -1,3 +1,4 @@
+import '../../models/ai_config.dart';
 import 'model_manager.dart';
 
 /// pyannote segmentation 3.0 (MIT), exported to ONNX by sherpa-onnx: finds
@@ -28,19 +29,69 @@ const speakerEmbeddingModel = DownloadableModel(
 
 const speakerModels = [speakerSegmentationModel, speakerEmbeddingModel];
 
-/// The two models on-device speaker recognition needs, managed as one unit.
+// --- ggml engine models ----------------------------------------------------
+// The same two networks converted to GGUF (f16) by tool/diarization/
+// convert_to_gguf.py, hosted as assets of a GitHub release (model files only).
+const _ggmlBase = 'https://github.com/TheScriptingGuy/localscribe/releases/'
+    'download/models-diarization-v1';
+
+/// pyannote segmentation 3.0 (MIT) for the ggml engine.
+const ggmlSegmentationModel = DownloadableModel(
+  file: 'pyannote-segmentation-3.0-f16.gguf',
+  label: 'Speech segmentation',
+  note: 'pyannote segmentation 3.0 (ggml)',
+  bytes: 3033472,
+  sha256: 'b7ecad99fa88d94e8cb931a6c2639d23a07568c23c3ba2b6fe5605544b6f6db0',
+  baseUrl: _ggmlBase,
+);
+
+/// WeSpeaker ResNet34-LM voice embeddings (CC BY 4.0) for the ggml engine.
+const ggmlEmbeddingModel = DownloadableModel(
+  file: 'wespeaker-resnet34-lm-f16.gguf',
+  label: 'Voice embeddings',
+  note: 'WeSpeaker ResNet34-LM (ggml)',
+  bytes: 13276672,
+  sha256: 'bae3a250daa6b7042353db4589183ba645fe2e1411bb6a9603207d6c6afd092b',
+  baseUrl: _ggmlBase,
+);
+
+const ggmlSpeakerModels = [ggmlSegmentationModel, ggmlEmbeddingModel];
+
+/// Attribution for the speaker recognition models, shown in the licences
+/// screen (also in MODELS.md).
+const speakerModelAttribution =
+    'Speaker recognition models:\n'
+    '- pyannote segmentation 3.0, MIT licence, (c) CNRS and Herve Bredin '
+    '(https://huggingface.co/pyannote/segmentation-3.0).\n'
+    '- WeSpeaker ResNet34-LM (VoxCeleb), CC BY 4.0, (c) the WeSpeaker authors '
+    '(https://github.com/wenet-e2e/wespeaker); converted to GGUF and ONNX '
+    'without further changes to the weights.';
+
+/// The speaker recognition engine this build actually uses.
+SpeakerEngine effectiveSpeakerEngine(SpeakerConfig c,
+    {required bool sherpaAvailable}) {
+  if (!sherpaAvailable) return SpeakerEngine.ggml;
+  return c.engine ?? SpeakerEngine.sherpa;
+}
+
 class SpeakerModelManager extends ModelManager<DownloadableModel> {
-  SpeakerModelManager() : super('speakers', speakerModels);
+  SpeakerModelManager()
+      : super('speakers', [...speakerModels, ...ggmlSpeakerModels]);
 
-  bool get ready => catalog.every(isInstalled);
+  /// The two models [engine] needs.
+  List<DownloadableModel> modelsFor(SpeakerEngine engine) =>
+      engine == SpeakerEngine.ggml ? ggmlSpeakerModels : speakerModels;
 
-  int get totalBytes => catalog.fold(0, (sum, m) => sum + m.bytes);
+  bool ready(SpeakerEngine engine) => modelsFor(engine).every(isInstalled);
 
-  bool get downloading =>
-      catalog.any((m) => downloadOf(m) != null && downloadOf(m)!.error == null);
+  int totalBytes(SpeakerEngine engine) =>
+      modelsFor(engine).fold(0, (sum, m) => sum + m.bytes);
 
-  String? get error {
-    for (final m in catalog) {
+  bool downloading(SpeakerEngine engine) => modelsFor(engine)
+      .any((m) => downloadOf(m) != null && downloadOf(m)!.error == null);
+
+  String? error(SpeakerEngine engine) {
+    for (final m in modelsFor(engine)) {
       final e = downloadOf(m)?.error;
       if (e != null) return e;
     }
@@ -48,26 +99,26 @@ class SpeakerModelManager extends ModelManager<DownloadableModel> {
   }
 
   /// Combined download progress, weighted by file size.
-  double get progress {
+  double progress(SpeakerEngine engine) {
     var done = 0.0;
-    for (final m in catalog) {
+    for (final m in modelsFor(engine)) {
       done += isInstalled(m) ? m.bytes : (downloadOf(m)?.progress ?? 0) * m.bytes;
     }
-    return done / totalBytes;
+    return done / totalBytes(engine);
   }
 
-  Future<void> downloadAll() async {
-    for (final m in catalog) {
+  Future<void> downloadAll(SpeakerEngine engine) async {
+    for (final m in modelsFor(engine)) {
       if (isInstalled(m)) continue;
       await download(m);
       if (!isInstalled(m)) return; // cancelled or failed
     }
   }
 
-  void cancelAll() => catalog.forEach(cancel);
+  void cancelAll(SpeakerEngine engine) => modelsFor(engine).forEach(cancel);
 
-  Future<void> deleteAll() async {
-    for (final m in catalog) {
+  Future<void> deleteAll(SpeakerEngine engine) async {
+    for (final m in modelsFor(engine)) {
       await delete(m);
     }
   }
