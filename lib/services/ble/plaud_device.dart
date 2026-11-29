@@ -11,6 +11,7 @@ import 'plaud_credentials.dart';
 import 'plaud_crypto.dart';
 import 'plaud_protocol.dart';
 import 'plaud_wifi.dart';
+import 'plaud_wifi_close.dart';
 
 enum PlaudStatus {
   idle,
@@ -97,6 +98,18 @@ class PlaudDeviceSession extends ChangeNotifier {
 
   final List<String> log = [];
 
+  /// Persists [PlaudDeviceCred.wifiClosePending] for a recorder (by serial).
+  Future<void> Function(String serial, bool pending)? onWifiClosePending;
+
+  /// Set after a [sync] that could not switch the recorder's WiFi off: the
+  /// text to show the user. Null otherwise.
+  String? wifiCloseNotice;
+
+  bool _closingWifi = false;
+
+  /// True while the recorder's WiFi is being switched off after a transfer.
+  bool get closingWifi => _closingWifi;
+
   /// The exception behind the last [PlaudStatus.error], so the UI can word it
   /// for people (`describePlaudError`) while [message] and [log] keep the raw
   /// text for diagnosis. Null when the last run did not fail.
@@ -154,6 +167,7 @@ class PlaudDeviceSession extends ChangeNotifier {
     _syncing = true;
     _cancelled = false;
     lastError = null;
+    wifiCloseNotice = null;
     _cancelSignal = Completer<void>();
     savedCount = failedCount = fileIndex = fileCount = 0;
     currentFileId = null;
@@ -172,13 +186,11 @@ class PlaudDeviceSession extends ChangeNotifier {
           wifi = await _openWifi(cmds, cred);
         } catch (e) {
           _log('fast transfer unavailable ($e); using Bluetooth');
-          await _closeWifi(cmds, null);
-          // The recorder drops Bluetooth once its access point is up.
-          if (!_connected) {
-            cmds = await _open(cred, dev);
-            // Switch the access point off now that BLE is back.
-            await _sendClose(cmds);
-          }
+          // Switches the access point off; the recorder drops Bluetooth once
+          // it is up, so this reconnects first when it has to.
+          final live = await _closeWifi(cmds, null, cred: cred, dev: dev);
+          _throwIfCancelled();
+          cmds = live != null && _connected ? live : await _open(cred, dev);
         }
       }
       _throwIfCancelled();
@@ -228,12 +240,19 @@ class PlaudDeviceSession extends ChangeNotifier {
       _set(PlaudStatus.error, '$e');
     } finally {
       progress = null;
+      final endStatus = status, endMessage = message;
       try {
         if (wifi != null) {
-          await _closeWifi(cmds, wifi, cred: cred, dev: dev);
+          await _closeWifi(cmds, wifi,
+              cred: cred, dev: dev, resetCancel: true);
         }
       } catch (e) {
         _log('close wifi failed: $e');
+      }
+      _closingWifi = false;
+      // The close may have shown its own status; put the result back.
+      if (status != endStatus || message != endMessage) {
+        _set(endStatus, endMessage);
       }
       await _cleanup();
       _syncing = false;
@@ -283,6 +302,9 @@ class PlaudDeviceSession extends ChangeNotifier {
       PlaudCommands cmds, PlaudAccount cred) async {
     final dev = activeDevice!;
     _set(PlaudStatus.syncing, 'Starting fast transfer…');
+    // From here the recorder's access point may be on, and stays on until it
+    // acknowledges the close command, even if the app is killed meanwhile.
+    await _setWifiPending(dev, true);
     // The recorder's reply is just a status byte; the access point's
     // password is the last 8 characters of its serial (verified with Frida on
     // the Plaud app: serial ...7178688B -> SSID PLAUD688B, password 7178688B).
@@ -330,56 +352,148 @@ class PlaudDeviceSession extends ChangeNotifier {
   /// The recorder drops Bluetooth while its access point is up, so by the time
   /// a transfer finishes there is usually no BLE session to send op 0x0d on.
   /// The official app handles that case too (`closeWiFi: skip BLE cmd (BLE
-  /// dropped during WiFi)`), so when [cred]/[dev] are given we reconnect over
-  /// BLE first and send the close from the new session.
+  /// dropped during WiFi)`: it tears the network down and waits up to 30 s for
+  /// the recorder to end WiFi itself). Here, when [cred]/[dev] are given, we
+  /// reconnect over BLE as soon as the recorder advertises again and send the
+  /// close from the new session, retrying with growing pauses
+  /// ([retryWifiClose]) for about a minute. If that still fails the recorder
+  /// is marked [PlaudDeviceCred.wifiClosePending] and [wifiCloseNotice] is set;
+  /// the close is then sent on the next connection.
+  ///
+  /// [resetCancel]: the caller already honoured a cancel, so start with a
+  /// clean slate and let a new [cancel] stop the retries.
   ///
   /// Returns the live command channel (a fresh one if BLE was re-opened),
-  /// or [cmds] unchanged.
+  /// or null when there is none.
   Future<PlaudCommands?> _closeWifi(PlaudCommands? cmds, PlaudWifiLink? link,
-      {PlaudAccount? cred, PlaudDeviceCred? dev}) async {
+      {PlaudAccount? cred,
+      PlaudDeviceCred? dev,
+      bool resetCancel = false}) async {
     await link?.close();
     try {
       await LocalscribeWifi.leaveAp();
     } catch (e) {
       _log('wifi disconnect: $e');
     }
-    if (link == null) {
-      // The join never succeeded; callers handle BLE themselves.
-      if (cmds != null && _connected) await _sendClose(cmds);
+    final target = activeDevice ?? dev;
+    if (cmds != null && _connected) {
+      if (await _sendClose(cmds)) return cmds;
+      await _setWifiPending(target, true);
+      wifiCloseNotice = plaudWifiStillOnNotice;
       return cmds;
     }
-    var c = cmds;
-    if (c == null || !_connected) {
-      if (cred == null || dev == null) return cmds;
-      _log('BLE dropped during WiFi; reconnecting to close the recorder AP');
-      await _settle(ms: 1500);
-      try {
+    if (cred == null || dev == null || target == null) {
+      await _setWifiPending(target, true);
+      wifiCloseNotice = plaudWifiStillOnNotice;
+      return null;
+    }
+    if (resetCancel) {
+      _cancelled = false;
+      _cancelSignal = Completer<void>();
+    }
+    _log('BLE dropped during WiFi; reconnecting to close the recorder AP');
+    _closingWifi = true;
+    _set(PlaudStatus.syncing, "Turning off the recorder's WiFi…");
+    final clock = Stopwatch()..start();
+    PlaudCommands? live;
+    final result = await retryWifiClose(
+      attempt: (n, scan) async {
+        _log('close wifi attempt $n: looking for the recorder '
+            '(${scan.inSeconds} s)');
         await _notifySub?.cancel();
         await _connSub?.cancel();
         _notifySub = _connSub = null;
-        c = await _open(cred, dev);
-      } catch (e) {
-        _log('close wifi: could not reconnect over BLE ($e)');
-        return cmds;
-      }
+        try {
+          live = await _open(cred, target,
+              known: [target], scanTimeout: scan, closeStale: false);
+        } catch (e) {
+          _log('close wifi attempt $n: could not reconnect over BLE ($e)');
+          return false;
+        }
+        _log('close wifi: recorder back over BLE after '
+            '${clock.elapsed.inSeconds} s');
+        // The recorder only advertises again once its access point is down,
+        // so reaching it is the proof; it does not necessarily ack op 0x0d
+        // when there is nothing left to close (seen on the device).
+        await _sendClose(live!, attempts: 1);
+        await _setWifiPending(target, false);
+        return true;
+      },
+      delay: _cancellableDelay,
+      cancelled: () => _cancelled,
+      elapsed: () => clock.elapsed,
+      log: _log,
+    );
+    _log('close wifi: ${result.name} after ${clock.elapsed.inSeconds} s');
+    if (result != PlaudWifiCloseResult.closed) {
+      await _setWifiPending(target, true);
+      wifiCloseNotice = plaudWifiStillOnNotice;
     }
-    if (c == null) return cmds;
-    await _sendClose(c);
-    return c;
+    return live;
   }
 
-  /// BLE op 0x0d (CloseWiFi): waits briefly for the recorder's ack and retries
-  /// once if it doesn't come.
-  Future<void> _sendClose(PlaudCommands cmds) async {
-    for (var attempt = 1; attempt <= 2; attempt++) {
+  /// Waits [d], or less if [cancel] is called.
+  Future<void> _cancellableDelay(Duration d) =>
+      Future.any([Future<void>.delayed(d), _cancelSignal.future]);
+
+  Future<void> _setWifiPending(PlaudDeviceCred? d, bool pending) async {
+    if (d == null || d.wifiClosePending == pending) return;
+    d.wifiClosePending = pending;
+    try {
+      await onWifiClosePending?.call(d.serial, pending);
+    } catch (e) {
+      _log('could not save the WiFi close flag: $e');
+    }
+  }
+
+  /// BLE op 0x0d (CloseWiFi): waits briefly for the recorder's ack, up to
+  /// [attempts] times. Returns whether it was acknowledged, which also clears
+  /// the recorder's pending-close flag.
+  Future<bool> _sendClose(PlaudCommands cmds, {int attempts = 2}) async {
+    for (var attempt = 1; attempt <= attempts; attempt++) {
       try {
         final r = await _request(cmds, 0x0d, const [],
             timeout: const Duration(seconds: 4));
         _log('close wifi reply ${_hex(r)}');
-        return;
+        await _setWifiPending(activeDevice, false);
+        return true;
       } catch (e) {
         _log('close wifi attempt $attempt: $e');
       }
+    }
+    return false;
+  }
+
+  /// Sends the close command that an earlier transfer could not deliver.
+  /// Reaching the recorder over Bluetooth means its access point is down
+  /// (it drops Bluetooth while the access point is up), so the flag is cleared
+  /// after one try even without an ack, which keeps every later connection
+  /// from waiting for one.
+  Future<void> _closeStaleWifi(
+      PlaudCommands cmds, PlaudDeviceCred target) async {
+    _log('recorder ${target.serial} may still have its WiFi on; '
+        'sending the close command first');
+    await _sendClose(cmds, attempts: 1);
+    await _setWifiPending(target, false);
+  }
+
+  /// Switches the recorder's WiFi access point off over Bluetooth (the "Turn
+  /// off" action on a recorder that may still have it on). Returns whether the
+  /// recorder could be reached over Bluetooth, which means its access point is
+  /// down (it does not always ack op 0x0d then); [log] says why not.
+  Future<bool> turnOffWifi(PlaudAccount cred, PlaudDeviceCred dev) async {
+    lastError = null;
+    try {
+      final cmds = await _open(cred, dev, known: [dev], closeStale: false);
+      await _sendClose(cmds, attempts: 1);
+      await _setWifiPending(activeDevice ?? dev, false);
+      return true;
+    } catch (e) {
+      _log('turn off wifi failed: $e');
+      lastError = e;
+      return false;
+    } finally {
+      await _cleanup();
     }
   }
 
@@ -388,15 +502,22 @@ class PlaudDeviceSession extends ChangeNotifier {
   ///
   /// [known] are the recorders [_scan] may settle for instead of [dev]
   /// (default: every recorder on [cred]).
+  ///
+  /// [scanTimeout] bounds the scan. When the connected recorder still has a
+  /// close command pending (a transfer left its WiFi on) it is sent before
+  /// anything else, unless [closeStale] is false.
   Future<PlaudCommands> _open(PlaudAccount cred, PlaudDeviceCred dev,
-      {List<PlaudDeviceCred>? known}) async {
+      {List<PlaudDeviceCred>? known,
+      Duration scanTimeout = const Duration(seconds: 8),
+      bool closeStale = true}) async {
     // Reset session state so a re-connect starts a fresh handshake (a previous
     // session's key/chunks otherwise cause "mac check failed" on the new one).
     _keys = null;
     _keyChunks.clear();
     _connected = false;
     final priv = PlaudCrypto.privateKeyFromPem(cred.rsaPrivateKeyPem!);
-    final (id, target) = await _scan(dev, known ?? cred.devices);
+    final (id, target) =
+        await _scan(dev, known ?? cred.devices, timeout: scanTimeout);
     _deviceId = id;
     activeDevice = target;
     await _connect(id);
@@ -419,6 +540,9 @@ class PlaudDeviceSession extends ChangeNotifier {
     await _settle();
     await _sendCmd(cmds, 0x18, const []);
     await _settle();
+    if (closeStale && target.wifiClosePending) {
+      await _closeStaleWifi(cmds, target);
+    }
     return cmds;
   }
 
@@ -724,7 +848,8 @@ class PlaudDeviceSession extends ChangeNotifier {
   /// else (adverts without a readable serial) the first PLAUD advert with
   /// [dev]'s credentials.
   Future<(String, PlaudDeviceCred)> _scan(
-      PlaudDeviceCred dev, List<PlaudDeviceCred> known) async {
+      PlaudDeviceCred dev, List<PlaudDeviceCred> known,
+      {Duration timeout = const Duration(seconds: 8)}) async {
     _set(PlaudStatus.scanning, 'Scanning for ${PlaudProtocol.deviceName}…');
     final completer = Completer<(String, PlaudDeviceCred)>();
     (String, PlaudDeviceCred)? otherEnrolled;
@@ -760,25 +885,34 @@ class PlaudDeviceSession extends ChangeNotifier {
     }, onError: (e) {
       if (!completer.isCompleted) completer.completeError(e);
     });
-    final r = await completer.future.timeout(const Duration(seconds: 8),
-        onTimeout: () {
-      final other = otherEnrolled;
-      if (other != null) {
-        _log('${dev.serial} not nearby; using ${other.$2.name} '
-            '${other.$2.serial} instead');
-        return other;
+    // A cancel ends the scan at once instead of after the timeout.
+    unawaited(_cancelSignal.future.then((_) {
+      if (!completer.isCompleted) {
+        completer.completeError(const PlaudSyncCancelled());
       }
-      if (unknownId != null) {
-        _log('no serial in adverts; trying ${unknownId!} as ${dev.serial}');
-        return (unknownId!, dev);
-      }
-      throw TimeoutException(foreign.isEmpty
-          ? 'recorder not found (is it on and not in the Plaud app?)'
-          : 'recorder ${dev.serial} not found; nearby recorder '
-              '${foreign.join(', ')} is not on this account');
-    });
-    await _scanSub?.cancel();
-    _scanSub = null;
+    }));
+    final (String, PlaudDeviceCred) r;
+    try {
+      r = await completer.future.timeout(timeout, onTimeout: () {
+        final other = otherEnrolled;
+        if (other != null) {
+          _log('${dev.serial} not nearby; using ${other.$2.name} '
+              '${other.$2.serial} instead');
+          return other;
+        }
+        if (unknownId != null) {
+          _log('no serial in adverts; trying ${unknownId!} as ${dev.serial}');
+          return (unknownId!, dev);
+        }
+        throw TimeoutException(foreign.isEmpty
+            ? 'recorder not found (is it on and not in the Plaud app?)'
+            : 'recorder ${dev.serial} not found; nearby recorder '
+                '${foreign.join(', ')} is not on this account');
+      });
+    } finally {
+      await _scanSub?.cancel();
+      _scanSub = null;
+    }
     return r;
   }
 

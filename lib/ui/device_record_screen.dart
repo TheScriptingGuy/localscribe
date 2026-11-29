@@ -128,6 +128,8 @@ class _DeviceRecordScreenState extends State<DeviceRecordScreen> {
           'Recording on ${widget.device.name}', 'Tap to return to LocalScribe');
     } catch (_) {/* foreground-only then */}
     _markSub = _session.deviceMarks.listen(_onRecorderMark);
+    _session.onWifiClosePending =
+        context.read<PlaudCredentials>().setWifiClosePending;
     final ok = await _session.startRecording(account, widget.device);
     if (!mounted) return;
     if (!ok) {

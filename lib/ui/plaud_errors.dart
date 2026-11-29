@@ -29,7 +29,14 @@ String describePlaudError(Object e) {
   return _describeDevice(text) ?? _describeBluetooth(text) ?? _tryAgain;
 }
 
+/// The official Plaud app keeps the recorder's Bluetooth connection while it
+/// runs, and a connected recorder stops advertising, so it cannot be found.
+const plaudNotFoundHint =
+    'Not showing up? Close the Plaud app, it may be connected to your recorder.';
+
 const _closeBy = 'Keep the recorder close to your phone and try again.';
+const _closeApp = 'Not working? Close the Plaud app, it may be connected to '
+    'your recorder.';
 const _tryAgain = 'Something went wrong. Try again.';
 const _noKey = 'Sign in to Plaud again to fetch the key.';
 
@@ -126,10 +133,10 @@ String? _describeDevice(String text) {
       return "Couldn't find that recorder. The one nearby isn't on this Plaud "
           'account.';
     }
-    return "Couldn't find the recorder. $_closeBy";
+    return "Couldn't find the recorder. $_closeBy $_closeApp";
   }
   if (text.contains('connect timeout')) {
-    return "Couldn't connect to the recorder. $_closeBy";
+    return "Couldn't connect to the recorder. $_closeBy $_closeApp";
   }
   if (text.contains('wrapped-key') || text.contains('key not enrolled')) {
     return "The recorder didn't accept this phone. Sign in to Plaud again to "
@@ -181,7 +188,7 @@ String? _describeBluetooth(String text) {
   if (RegExp(r'genericfailure|connectionerror|failedtoconnect|gatt|scanfailure|'
           r'bluetooth')
       .hasMatch(text)) {
-    return "Couldn't connect to the recorder. $_closeBy";
+    return "Couldn't connect to the recorder. $_closeBy $_closeApp";
   }
   return null;
 }

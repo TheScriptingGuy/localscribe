@@ -18,7 +18,67 @@ Repo: https://github.com/TheScriptingGuy/localscribe.git
 Builds:
   - versionName: 0.2.1
     versionCode: 2003
-    commit: c4b52bcbf715758180e178132cfb93617e80c99e
+    commit: v0.2.1
+    submodules: true
+    output: build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+    srclibs:
+      - flutter@3.50.0
+    prebuild:
+      - tool/fdroid/prepare.sh
+      - export PUB_CACHE=$(pwd)/.pub-cache
+      - $$flutter$$/bin/flutter config --no-analytics
+      - $$flutter$$/bin/flutter create --platforms=android --org ai.localscribe --project-name
+        localscribe .
+      - rm -f test/widget_test.dart
+      - cp ci/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
+      - cp -r ci/res/. android/app/src/main/res/
+      - sed -i -e 's/minSdk = flutter.minSdkVersion/minSdk = 24/' -e 's/compileSdk
+        = flutter.compileSdkVersion/compileSdk = 37/' android/app/build.gradle.kts
+      - $$flutter$$/bin/flutter pub get
+    scandelete:
+      - .pub-cache
+      - packages/localscribe_native/third_party/whisper.cpp/bindings
+      - packages/localscribe_native/third_party/whisper.cpp/examples
+      - packages/localscribe_native/third_party/whisper.cpp/models
+    build:
+      - export PUB_CACHE=$(pwd)/.pub-cache
+      - $$flutter$$/bin/flutter build apk --release --split-per-abi --target-platform=android-arm64
+        --build-number=3
+    ndk: r28c
+
+  - versionName: 0.2.1
+    versionCode: 4003
+    commit: v0.2.1
+    submodules: true
+    output: build/app/outputs/flutter-apk/app-x86_64-release.apk
+    srclibs:
+      - flutter@3.50.0
+    prebuild:
+      - tool/fdroid/prepare.sh
+      - export PUB_CACHE=$(pwd)/.pub-cache
+      - $$flutter$$/bin/flutter config --no-analytics
+      - $$flutter$$/bin/flutter create --platforms=android --org ai.localscribe --project-name
+        localscribe .
+      - rm -f test/widget_test.dart
+      - cp ci/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
+      - cp -r ci/res/. android/app/src/main/res/
+      - sed -i -e 's/minSdk = flutter.minSdkVersion/minSdk = 24/' -e 's/compileSdk
+        = flutter.compileSdkVersion/compileSdk = 37/' android/app/build.gradle.kts
+      - $$flutter$$/bin/flutter pub get
+    scandelete:
+      - .pub-cache
+      - packages/localscribe_native/third_party/whisper.cpp/bindings
+      - packages/localscribe_native/third_party/whisper.cpp/examples
+      - packages/localscribe_native/third_party/whisper.cpp/models
+    build:
+      - export PUB_CACHE=$(pwd)/.pub-cache
+      - $$flutter$$/bin/flutter build apk --release --split-per-abi --target-platform=android-x64
+        --build-number=3
+    ndk: r28c
+
+  - versionName: 0.2.2
+    versionCode: 2004
+    commit: v0.2.2
     submodules: true
     output: build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
     srclibs:
@@ -44,12 +104,12 @@ Builds:
     build:
       - export PUB_CACHE=$(pwd)/.pub-cache
       - $$flutter$$/bin/flutter build apk --release --split-per-abi --target-platform=android-arm64
-        --build-number=3
+        --build-number=4
     ndk: r28c
 
-  - versionName: 0.2.1
-    versionCode: 4003
-    commit: c4b52bcbf715758180e178132cfb93617e80c99e
+  - versionName: 0.2.2
+    versionCode: 4004
+    commit: v0.2.2
     submodules: true
     output: build/app/outputs/flutter-apk/app-x86_64-release.apk
     srclibs:
@@ -75,14 +135,14 @@ Builds:
     build:
       - export PUB_CACHE=$(pwd)/.pub-cache
       - $$flutter$$/bin/flutter build apk --release --split-per-abi --target-platform=android-x64
-        --build-number=3
+        --build-number=4
     ndk: r28c
 
-AutoUpdateMode: None
-UpdateCheckMode: None
+AutoUpdateMode: Version
+UpdateCheckMode: Tags ^v[0-9.]+$
 VercodeOperation:
   - 2000 + %c
   - 4000 + %c
 UpdateCheckData: pubspec.yaml|version:\s.+\+(\d+)|.|version:\s(.+)\+
-CurrentVersion: 0.2.1
-CurrentVersionCode: 4003
+CurrentVersion: 0.2.2
+CurrentVersionCode: 4004

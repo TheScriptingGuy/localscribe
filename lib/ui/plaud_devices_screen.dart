@@ -49,10 +49,15 @@ class _PlaudDevicesScreenState extends State<PlaudDevicesScreen> {
   bool _adding = false;
   bool _showPassword = false;
   bool _scanning = false;
+
+  /// True once a scan has run to its end (not cut short), so the hint about a
+  /// recorder that did not show up is not shown before there is a result.
+  bool _scanDone = false;
   String? _error;
   final Set<String> _nearbyIds = {};
   final Set<String> _nearbySerials = {};
   final Set<String> _checkingBattery = {};
+  final Set<String> _closingWifi = {};
 
   /// True while a background refresh (one short scan, then a battery read per
   /// nearby recorder) or a manual battery check owns Bluetooth, so nothing
@@ -218,6 +223,7 @@ class _PlaudDevicesScreenState extends State<PlaudDevicesScreen> {
     if (!mounted) return;
     setState(() {
       _scanning = true;
+      _scanDone = false;
       _nearbyIds.clear();
       _nearbySerials.clear();
     });
@@ -243,7 +249,12 @@ class _PlaudDevicesScreenState extends State<PlaudDevicesScreen> {
     }
     await _scanSub?.cancel();
     _scanSub = null;
-    if (mounted) setState(() => _scanning = false);
+    if (mounted) {
+      setState(() {
+        _scanning = false;
+        _scanDone = !_abortAuto;
+      });
+    }
   }
 
   Future<void> _syncCloud(PlaudAccount account) async {
@@ -585,6 +596,17 @@ class _PlaudDevicesScreenState extends State<PlaudDevicesScreen> {
                 style: TextStyle(color: context.colors.muted),
               ),
             ),
+          if (_scanDone &&
+              !_scanning &&
+              cred.devices
+                  .any((d) => _isPaired(d) && !_nearbySerials.contains(d.serial)))
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Text(
+                plaudNotFoundHint,
+                style: TextStyle(color: context.colors.muted, fontSize: 12),
+              ),
+            ),
           for (final a in cred.accounts) ..._accountSection(a),
           const SizedBox(height: 8),
           OutlinedButton.icon(
@@ -739,7 +761,8 @@ class _PlaudDevicesScreenState extends State<PlaudDevicesScreen> {
     if (_checkingBattery.contains(d.serial)) return;
     final store = context.read<PlaudCredentials>();
     setState(() => _checkingBattery.add(d.serial));
-    final session = PlaudDeviceSession();
+    final session = PlaudDeviceSession()
+      ..onWifiClosePending = store.setWifiClosePending;
     _batterySession = session;
     try {
       final b = await session.readBattery(d, account: account);
@@ -792,6 +815,78 @@ class _PlaudDevicesScreenState extends State<PlaudDevicesScreen> {
     } finally {
       if (mounted) setState(() => _bleBusy = false);
     }
+  }
+
+  /// "Turn off" on a recorder whose WiFi may still be on after a transfer:
+  /// connects over Bluetooth and sends the close command.
+  Future<void> _turnOffWifi(PlaudDeviceCred d) async {
+    if (_bleBusy || _scanning || _closingWifi.contains(d.serial)) return;
+    final store = context.read<PlaudCredentials>();
+    final account = store.accountFor(d.serial);
+    if (account == null) return;
+    if (!await _ensurePermissions()) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Bluetooth/Location permission is required')));
+      }
+      return;
+    }
+    if (!mounted || _bleBusy || _scanning) return;
+    _abortAuto = false;
+    setState(() {
+      _bleBusy = true;
+      _closingWifi.add(d.serial);
+    });
+    final session = PlaudDeviceSession()
+      ..onWifiClosePending = store.setWifiClosePending;
+    var ok = false;
+    try {
+      ok = await session.turnOffWifi(account, d);
+    } finally {
+      session.dispose();
+      if (mounted) {
+        setState(() {
+          _bleBusy = false;
+          _closingWifi.remove(d.serial);
+        });
+      }
+    }
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(ok
+              ? "The recorder's WiFi is off."
+              : "Couldn't reach the recorder. While its WiFi is on it can't "
+                  'be reached; it switches off by itself after about two '
+                  'minutes. Try again then.')));
+    }
+  }
+
+  /// Shown on a recorder whose WiFi may still be on after a transfer.
+  Widget _wifiPendingLine(PlaudDeviceCred d) {
+    final muted = TextStyle(color: context.colors.muted, fontSize: 13);
+    final busy = _closingWifi.contains(d.serial);
+    return Row(mainAxisSize: MainAxisSize.min, children: [
+      Icon(Icons.wifi_tethering, size: 18, color: context.colors.danger),
+      const SizedBox(width: 4),
+      Flexible(
+          child: Text('Recorder WiFi may still be on', style: muted)),
+      const SizedBox(width: 4),
+      if (busy)
+        const SizedBox(
+          width: 14,
+          height: 14,
+          child: CircularProgressIndicator(strokeWidth: 2),
+        )
+      else
+        TextButton(
+          style: TextButton.styleFrom(
+              minimumSize: const Size(0, 32),
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+          onPressed: _bleBusy || _scanning ? null : () => _turnOffWifi(d),
+          child: const Text('Turn off'),
+        ),
+    ]);
   }
 
   /// Opens the sync screen and, once it closes, refreshes the status (a sync
@@ -890,6 +985,10 @@ class _PlaudDevicesScreenState extends State<PlaudDevicesScreen> {
                       Text(plaudLastSyncLabel(synced),
                           style: TextStyle(
                               color: context.colors.muted, fontSize: 13)),
+                    ],
+                    if (d.wifiClosePending && paired) ...[
+                      const SizedBox(height: 2),
+                      _wifiPendingLine(d),
                     ],
                   ],
                 ),
