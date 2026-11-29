@@ -25,7 +25,10 @@ void main() {
       expect(accounts.first.rsaPrivateKeyPem, 'PEM');
       expect(accounts.first.devices.single.serial, '888A');
       expect(accounts.first.email, '');
-      expect(accounts.first.label, 'u1');
+      // No email saved: the row reads "Plaud account" with a short id.
+      expect(accounts.first.label, 'Plaud account');
+      expect(accounts.first.shortId, 'u1');
+      expect(accounts.first.fullLabel, 'Plaud account · u1');
       expect(accounts.first.isConfigured, isTrue);
     });
 
@@ -56,6 +59,7 @@ void main() {
       });
       expect(accounts.map((a) => a.userId), ['u1', 'u2']);
       expect(accounts[0].label, 'a@example.com');
+      expect(accounts[0].fullLabel, 'a@example.com');
       expect(accounts[1].refreshToken, 'r2');
       expect(accounts[1].apiBase, 'https://api.plaud.ai');
       expect(accounts[1].devices.map((d) => d.serial), ['2', '3']);
@@ -152,6 +156,28 @@ void main() {
       expect(fromMs.tokenExpiry!.millisecondsSinceEpoch, ms);
       final junk = PlaudAccount.fromJson({'userId': 'u', 'tokenExpiry': 'nope'});
       expect(junk.tokenExpiry, isNull);
+    });
+  });
+
+  group('PlaudAccount.label', () {
+    test('uses the email when there is one', () {
+      final a = PlaudAccount(userId: 'abcdef123456', email: 'me@example.com');
+      expect(a.label, 'me@example.com');
+      expect(a.fullLabel, 'me@example.com');
+    });
+
+    test('without an email it is "Plaud account" plus the first 6 id chars',
+        () {
+      final a = PlaudAccount(userId: 'abcdef123456');
+      expect(a.label, 'Plaud account');
+      expect(a.shortId, 'abcdef');
+      expect(a.fullLabel, 'Plaud account · abcdef');
+    });
+
+    test('a signed-in email replaces the fallback', () {
+      final a = PlaudAccount(userId: 'abcdef123456');
+      a.email = 'me@example.com';
+      expect(a.label, 'me@example.com');
     });
   });
 }

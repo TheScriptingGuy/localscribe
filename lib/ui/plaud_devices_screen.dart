@@ -561,13 +561,24 @@ class _PlaudDevicesScreenState extends State<PlaudDevicesScreen> {
             Icon(Icons.account_circle_outlined, color: context.colors.muted),
             const SizedBox(width: 8),
             Expanded(
-              child: Text(a.label,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                      fontSize: 15, fontWeight: FontWeight.w600)),
+              child: Text.rich(
+                TextSpan(children: [
+                  TextSpan(text: a.label),
+                  if (a.email.isEmpty && a.shortId.isNotEmpty)
+                    TextSpan(
+                        text: '  ${a.shortId}',
+                        style: TextStyle(
+                            color: context.colors.muted,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w400)),
+                ]),
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                    fontSize: 15, fontWeight: FontWeight.w600),
+              ),
             ),
             IconButton(
-              tooltip: 'Sign out of ${a.label}',
+              tooltip: 'Sign out of ${a.fullLabel}',
               icon: Icon(Icons.logout, color: context.colors.danger),
               onPressed: () => _confirmSignOut(a),
             ),
@@ -595,7 +606,7 @@ class _PlaudDevicesScreenState extends State<PlaudDevicesScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text('Sign out of ${a.label}?'),
+        title: Text('Sign out of ${a.fullLabel}?'),
         content: const Text('Its recorders are removed from this phone. '
             'Recordings already in your library stay.'),
         actions: [

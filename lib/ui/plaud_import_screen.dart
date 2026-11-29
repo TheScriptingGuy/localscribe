@@ -142,7 +142,7 @@ class _PlaudImportScreenState extends State<PlaudImportScreen> {
               leading: const Icon(Icons.memory),
               title: Text(dev.name),
               subtitle: Text(cred.accounts.length > 1
-                  ? 'serial ${dev.serial} · ${account.label}'
+                  ? 'serial ${dev.serial} · ${account.fullLabel}'
                   : 'serial ${dev.serial}'),
             ),
             SwitchListTile(

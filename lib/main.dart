@@ -247,7 +247,7 @@ class _RootShellState extends State<RootShell> {
                     title: d.name,
                     subtitle: multi
                         ? 'Serial ${d.serial} · '
-                            '${cred.accountFor(d.serial)?.label ?? ''}'
+                            '${cred.accountFor(d.serial)?.fullLabel ?? ''}'
                         : 'Serial ${d.serial}',
                     onTap: () => Navigator.pop(ctx, d),
                   ),

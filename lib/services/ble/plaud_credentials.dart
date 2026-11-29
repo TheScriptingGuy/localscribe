@@ -62,8 +62,19 @@ class PlaudAccount {
   bool get isConfigured =>
       (rsaPrivateKeyPem?.isNotEmpty ?? false) && devices.isNotEmpty;
 
-  /// What to show in lists: the sign-in email, else the user id.
-  String get label => email.isNotEmpty ? email : userId;
+  /// What to show in lists: the sign-in email, else "Plaud account" (accounts
+  /// migrated from an older version have no email until the next sign-in
+  /// fills it in; a hex user id looks broken).
+  String get label => email.isNotEmpty ? email : 'Plaud account';
+
+  /// First 6 characters of the user id: shown muted next to [label] when
+  /// there is no email, so two such accounts can still be told apart.
+  String get shortId => userId.length <= 6 ? userId : userId.substring(0, 6);
+
+  /// [label] for plain-text places (dialog titles, tooltips, subtitles):
+  /// the email, or "Plaud account · 1a2b3c".
+  String get fullLabel =>
+      email.isNotEmpty || shortId.isEmpty ? label : '$label · $shortId';
 
   Map<String, dynamic> toJson() => {
         'userId': userId,
