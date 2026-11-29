@@ -38,6 +38,7 @@ Corporation), offline-speaker-diarization-pyannote-impl.h and fast-clustering.cc
 """
 import argparse
 import json
+import math
 import os
 import time
 
@@ -380,7 +381,8 @@ def compute_result(final, m):
 
 
 def one_chunk_case(final, n, m):
-    if (n - m.window_size) % m.window_shift > 0:
+    # C++ remainder (sherpa): negative for n < window_size, so no trimming then
+    if math.fmod(n - m.window_size, m.window_shift) > 0:
         keep = min(n // m.receptive_field_shift, final.shape[0])
         final = final[:keep]
     return compute_result(final, m)

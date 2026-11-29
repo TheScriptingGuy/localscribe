@@ -18,6 +18,8 @@ import subprocess
 import sys
 import tempfile
 
+import json
+
 import numpy as np
 
 
@@ -35,6 +37,18 @@ def diff(x, y):
     return d.max(), corr
 
 
+def compare_turns(native, ref, tol=1e-3):
+    """(identical?, text) for two lists of [start, end, speaker]."""
+    if len(native) != len(ref):
+        return False, "%d turns vs %d" % (len(native), len(ref))
+    worst = 0.0
+    for x, y in zip(native, ref):
+        if x[2] != y[2]:
+            return False, "speaker label differs at %.2f s (%d vs %d)" % (x[0], x[2], y[2])
+        worst = max(worst, abs(x[0] - y[0]), abs(x[1] - y[1]))
+    return worst <= tol, "%d turns, max boundary diff %.4f s" % (len(ref), worst)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--cli", required=True, help="path to diarize_cli")
@@ -43,6 +57,7 @@ def main():
     ap.add_argument("--wav", nargs="+", required=True)
     ap.add_argument("--type", default="f32", choices=("f32", "f16"))
     ap.add_argument("--threads", default="4")
+    ap.add_argument("--no-e2e", action="store_true", help="skip the full-pipeline turn comparison")
     a = ap.parse_args()
     seg = os.path.join(a.gguf, "pyannote-segmentation-3.0-%s.gguf" % a.type)
     emb = os.path.join(a.gguf, "wespeaker-resnet34-lm-%s.gguf" % a.type)
@@ -62,6 +77,16 @@ def main():
         run([a.cli, "fbank", "--wav", wav, "--out", out(".fbank.npy")])
         mx, corr = diff(np.load(out(".fbank.npy")), np.load(ref(".fbank_full.npy")))
         print("  fbank         max|diff| %.2e  corr %.8f" % (mx, corr))
+        if not a.no_e2e and os.path.exists(ref(".turns.json")):
+            o = run([a.cli, "diarize", "--model", seg, "--emb-model", emb, "--wav", wav,
+                     "--out", out(".turns.txt"), "--threads", a.threads])
+            native = [[float(v) for v in l.split()[:2]] + [int(l.split()[2])] for l in open(out(".turns.txt"))]
+            m = re.search(r", ([0-9.]+) s for", o)
+            ok, txt = compare_turns(native, json.load(open(ref(".turns.json"))))
+            print("  turns vs reference.py  %s  %s  (native %s s)" % ("IDENTICAL" if ok else "DIFFERENT", txt, m.group(1)))
+            if os.path.exists(ref(".sherpa_turns.json")):
+                ok, txt = compare_turns(native, json.load(open(ref(".sherpa_turns.json"))))
+                print("  turns vs sherpa-onnx   %s  %s" % ("IDENTICAL" if ok else "DIFFERENT", txt))
         if os.path.exists(ref(".embeddings.npy")):
             o = run([a.cli, "emb", "--model", emb, "--wav", wav, "--pairs", ref(".pairs.txt"),
                      "--out", out(".emb.npy"), "--threads", a.threads])

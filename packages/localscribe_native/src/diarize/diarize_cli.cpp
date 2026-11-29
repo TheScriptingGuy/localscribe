@@ -28,13 +28,15 @@
 #include "emb_model.h"
 #include "fbank.h"
 #include "npy.h"
+#include "pipeline.h"
 #include "seg_model.h"
 #include "wav.h"
 
 namespace {
 
 struct Args {
-  std::string cmd, model, wav, out, pairs;
+  std::string cmd, model, emb_model, wav, out, pairs;
+  int num_speakers = -1;
   int threads = 4, batch = 4, debug_stage = 0;
   double seconds = 0;
   double shift_ratio = 0.1;
@@ -50,6 +52,8 @@ bool parse(int argc, char **argv, Args &a) {
     else if (k == "--wav") a.wav = val();
     else if (k == "--out") a.out = val();
     else if (k == "--pairs") a.pairs = val();
+    else if (k == "--emb-model") a.emb_model = val();
+    else if (k == "--num-speakers") a.num_speakers = atoi(val());
     else if (k == "--threads") a.threads = atoi(val());
     else if (k == "--batch") a.batch = atoi(val());
     else if (k == "--seconds") a.seconds = atof(val());
@@ -196,6 +200,35 @@ int cmd_emb(const Args &a) {
   return 0;
 }
 
+// Full pipeline: writes "start end speaker" per line (seconds) to --out.
+int cmd_diarize(const Args &a) {
+  std::vector<float> audio;
+  if (a.model.empty() || a.emb_model.empty() || a.wav.empty() || !load_audio(a, audio)) return 2;
+  lsd::Diarizer d;
+  std::string err;
+  double t0 = now();
+  if (!d.load(a.model, a.emb_model, a.threads, err)) { fprintf(stderr, "load: %s\n", err.c_str()); return 1; }
+  lsd::DiarizeParams p;
+  p.num_speakers = a.num_speakers;
+  p.seg_batch = a.batch;
+  lsd::Callbacks cb;
+  std::vector<lsd::Turn> turns;
+  t0 = now();
+  if (!d.run(audio.data(), (long)audio.size(), p, cb, turns, err)) { fprintf(stderr, "run: %s\n", err.c_str()); return 1; }
+  const double t = now() - t0;
+  int max_spk = -1;
+  for (const lsd::Turn &x : turns) max_spk = std::max(max_spk, x.speaker);
+  printf("diarize: %zu turns, %d speakers, %.3f s for %.1f s of audio (%d threads)\n", turns.size(), max_spk + 1, t,
+         audio.size() / 16000.0, a.threads);
+  if (!a.out.empty()) {
+    FILE *f = fopen(a.out.c_str(), "w");
+    if (!f) return 1;
+    for (const lsd::Turn &x : turns) fprintf(f, "%.6f %.6f %d\n", x.start, x.end, x.speaker);
+    fclose(f);
+  }
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -209,6 +242,7 @@ int main(int argc, char **argv) {
   if (a.cmd == "seg") return cmd_seg(a);
   if (a.cmd == "fbank") return cmd_fbank(a);
   if (a.cmd == "emb") return cmd_emb(a);
+  if (a.cmd == "diarize") return cmd_diarize(a);
   fprintf(stderr, "unknown command %s\n", a.cmd.c_str());
   return 2;
 }
