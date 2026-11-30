@@ -151,8 +151,8 @@ jobs:
           path: build/app/outputs/flutter-apk/app-*-release.apk
           if-no-files-found: error
 
-  # The F-Droid variant (tool/fdroid/prepare.sh: no sherpa_onnx) must keep
-  # compiling; F-Droid builds that one from source. Dart errors fail the job.
+  # F-Droid builds this same source tree. It must resolve without prebuilt
+  # binary dependencies (sherpa_onnx was removed for that) and keep compiling.
   fdroid-variant:
     runs-on: ubuntu-latest
     steps:
@@ -161,8 +161,6 @@ jobs:
         with:
           channel: stable
           cache: true
-      - name: Prepare F-Droid variant
-        run: tool/fdroid/prepare.sh
       - name: Pub get
         run: flutter pub get
       - name: No sherpa_onnx in the dependency graph

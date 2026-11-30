@@ -6,7 +6,7 @@
 #  - jniLibs.useLegacyPackaging: compress the native libraries in the APK.
 #    AGP's default for minSdk >= 23 is to store them uncompressed (and page
 #    aligned) so they can be mmapped straight from the APK, which makes the
-#    APK about twice as big (libonnxruntime.so alone is 22 MB). Legacy
+#    APK about twice as big. Legacy
 #    packaging compresses them and the installer extracts them instead. AGP
 #    then also writes android:extractNativeLibs="true" into the merged
 #    manifest, so ci/AndroidManifest.xml does not need to set it.

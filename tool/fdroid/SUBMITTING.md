@@ -15,10 +15,13 @@ Two channels:
      `fdroid build -v -l ai.localscribe.localscribe` (fdroidserver docker
      image) to check, and open a merge request using the "App inclusion"
      template.
-   - The recipe builds the F-Droid variant (`tool/fdroid/prepare.sh`), which
-     leaves out on-device speaker recognition: sherpa-onnx only ships prebuilt
-     onnxruntime libraries. CI's `fdroid-variant` job keeps that variant
-     compiling.
+   - The recipe builds the same source as the GitHub release, including
+     on-device speaker recognition (LocalScribe's own ggml engine, no prebuilt
+     libraries). CI's `fdroid-variant` job checks that the dependency graph
+     stays free of prebuilt binaries and keeps compiling. The 0.2.1 and
+     0.2.2 entries in the recipe still run `tool/fdroid/prepare.sh`, which
+     only exists in those tags (they bundled sherpa-onnx); later entries
+     do not need it.
    - Store texts and screenshots are read from `fastlane/metadata/android`.
    - F-Droid signs its builds with its own key, so its APK cannot update one
      installed from GitHub or the self-hosted repository (and vice versa).

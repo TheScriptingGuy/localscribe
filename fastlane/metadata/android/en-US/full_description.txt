@@ -5,7 +5,7 @@
 <li>Record with the phone microphone (keeps running with the screen off) or import audio files.</li>
 <li>Mark highlights, take photos and type notes while recording.</li>
 <li>On-device transcription with whisper.cpp, in many languages, including mixed-language recordings.</li>
-<li>Speaker recognition (who spoke when).</li>
+<li>On-device speaker recognition (who spoke when), with pyannote and WeSpeaker models run by ggml.</li>
 <li>AI notes from 30 templates (meeting minutes, lecture notes, interviews, to-do lists and more), or write your own. Runs on the phone with llama.cpp, or on an OpenAI-compatible or Anthropic API you configure (Ollama, LM Studio, vLLM and others work too).</li>
 <li>Ask questions about a recording.</li>
 <li>Export transcripts and notes as TXT, Markdown, SRT, DOCX or PDF, and audio as WAV.</li>
@@ -19,6 +19,4 @@
 <p>If you own a Plaud Note recorder, LocalScribe can sync its recordings over Bluetooth and start, pause and stop recordings on it, including highlights made with the recorder's button. The recorder only talks to a phone that holds its key, and that key is kept in your Plaud account, so setting this up signs in to Plaud's servers once with your own account to fetch it. After that recordings come over Bluetooth, or faster over the recorder's own WiFi hotspot (the phone joins it temporarily; the recorder never reaches the internet); downloading recordings from your Plaud cloud is optional. If you do not use a Plaud recorder, the app never contacts Plaud. LocalScribe is not affiliated with Plaud.</p>
 
 <p><b>Models</b></p>
-<p>Speech and AI models are downloaded inside the app when you choose to use them (from Hugging Face). They are not included in the app.</p>
-
-<p>In the F-Droid build, on-device speaker recognition is not included because its library is only available prebuilt; a self-hosted speaker recognition server can be used instead.</p>
+<p>Speech and AI models are downloaded inside the app when you choose to use them (from Hugging Face and GitHub). They are not included in the app.</p>
