@@ -4,10 +4,10 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
 
 import '../services/ble/plaud_credentials.dart';
-import '../services/ble/plaud_crypto.dart';
 import '../services/ble/plaud_device.dart';
 import '../services/ble/plaud_import.dart';
-import '../services/library/recording_store.dart';
+import '../services/ble/plaud_sync_controller.dart';
+import '../settings/settings.dart';
 import 'plaud_devices_screen.dart';
 import 'plaud_errors.dart';
 import 'theme.dart';
@@ -24,24 +24,12 @@ class PlaudImportScreen extends StatefulWidget {
 }
 
 class _PlaudImportScreenState extends State<PlaudImportScreen> {
-  final _session = PlaudDeviceSession();
-  bool _running = false;
-  bool _fast = true;
-
-  @override
-  void dispose() {
-    // Mid-sync this cancels and lets the session close the recorder's link
-    // before it disposes itself; recordings already saved stay in the library.
-    _session.dispose();
-    super.dispose();
-  }
-
-  Future<bool> _ensurePermissions() async {
+  Future<bool> _ensurePermissions(bool fast) async {
     final res = await [
       Permission.bluetoothScan,
       Permission.bluetoothConnect,
       Permission.locationWhenInUse,
-      if (_fast) Permission.nearbyWifiDevices,
+      if (fast) Permission.nearbyWifiDevices,
     ].request();
     // On Android 12+ the bluetooth* perms matter; on older, location does.
     return res[Permission.bluetoothScan]?.isGranted != false &&
@@ -50,38 +38,19 @@ class _PlaudImportScreenState extends State<PlaudImportScreen> {
             true); // granted or not-applicable
   }
 
+  /// The sync itself lives in [PlaudSyncController] so it carries on, with
+  /// the progress chip, if this screen is closed, and so a sync started by
+  /// auto-sync shows up here too.
   Future<void> _sync(PlaudAccount cred, PlaudDeviceCred dev) async {
-    if (!await _ensurePermissions()) {
+    final controller = context.read<PlaudSyncController>();
+    final fast = context.read<Settings>().plaudFastTransfer;
+    if (!await _ensurePermissions(fast)) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
           content: Text('Bluetooth/Location permission is required')));
       return;
     }
-    setState(() => _running = true);
-    final store = context.read<RecordingStore>();
-    final credentials = context.read<PlaudCredentials>();
-    final have = store.deviceFileIdsFor(dev.serial);
-    _session.onWifiClosePending = credentials.setWifiClosePending;
-    final pem = cred.rsaPrivateKeyPem;
-    final priv = (pem == null || pem.isEmpty)
-        ? null
-        : PlaudCrypto.privateKeyFromPem(pem);
-    // Each file is saved the moment it has fully arrived: unmask the Opus,
-    // wrap it in Ogg so the normal decode -> transcribe path works, and keep
-    // the recorder's highlight marks. A dropped connection or a Cancel then
-    // keeps what is already in the library.
-    await _session.sync(cred, dev, skip: have, fast: _fast, onFile: (d) async {
-      if (store.deviceFileIdsFor(dev.serial).contains(d.fileId)) return;
-      await addPlaudRecording(store, priv, d,
-          serial: dev.serial, accountId: cred.userId);
-    });
-    // Remember the sync even if this screen was left meanwhile: a finished
-    // sync, or a cancelled/failed one that still saved files, counts.
-    if (_session.status == PlaudStatus.done || _session.savedCount > 0) {
-      await credentials.recordSync(dev.serial, DateTime.now());
-    }
-    if (!mounted) return;
-    setState(() => _running = false);
+    await controller.sync(cred, dev, fast: fast);
   }
 
   @override
@@ -138,9 +107,17 @@ class _PlaudImportScreenState extends State<PlaudImportScreen> {
           child: Text('No paired device.',
               style: TextStyle(color: context.colors.muted)));
     }
+    final controller = context.watch<PlaudSyncController>();
+    final settings = context.watch<Settings>();
     return AnimatedBuilder(
-      animation: _session,
+      animation: controller.session,
       builder: (context, _) {
+        final session = controller.session;
+        // The session is shared: show its state only for the recorder it ran
+        // for, and keep the button off while another recorder is syncing.
+        final mine = controller.device?.serial == dev.serial;
+        final running = controller.syncing && mine;
+        final otherBusy = controller.busy && !mine;
         return ListView(
           padding: const EdgeInsets.all(16),
           children: [
@@ -158,33 +135,41 @@ class _PlaudImportScreenState extends State<PlaudImportScreen> {
               subtitle: const Text('The recorder opens its own WiFi network; '
                   'the phone joins it for the download. Falls back to '
                   'Bluetooth if that fails.'),
-              value: _fast,
-              onChanged: _running ? null : (v) => setState(() => _fast = v),
+              value: settings.plaudFastTransfer,
+              onChanged: controller.busy
+                  ? null
+                  : (v) {
+                      settings.plaudFastTransfer = v;
+                      settings.save();
+                    },
             ),
             const SizedBox(height: 8),
-            if (_running)
+            if (running)
               OutlinedButton.icon(
-                onPressed:
-                    _session.cancelRequested ? null : _session.cancel,
+                onPressed: session.cancelRequested ? null : controller.cancel,
                 icon: const Icon(Icons.close),
-                label:
-                    Text(_session.cancelRequested ? 'Cancelling…' : 'Cancel'),
+                label: Text(session.cancelRequested ? 'Cancelling…' : 'Cancel'),
               )
             else
               FilledButton.icon(
-                onPressed: () => _sync(account, dev),
+                onPressed:
+                    controller.busy ? null : () => _sync(account, dev),
                 icon: const Icon(Icons.bluetooth_searching),
-                label: const Text('Connect & sync'),
+                label: Text(otherBusy
+                    ? 'Another recorder is syncing'
+                    : controller.busy
+                        ? 'Checking battery…'
+                        : 'Connect & sync'),
               ),
             const SizedBox(height: 16),
             Row(children: [
-              Text(_statusLabel(_session.status),
+              Text(_statusLabel(session.status),
                   style: const TextStyle(fontWeight: FontWeight.w700)),
               const SizedBox(width: 8),
-              Expanded(child: Text(plaudSessionMessage(_session),
+              Expanded(child: Text(plaudSessionMessage(session),
                   style: TextStyle(color: context.colors.muted))),
             ]),
-            if (_session.wifiCloseNotice != null && !_session.closingWifi)
+            if (session.wifiCloseNotice != null && !session.closingWifi)
               Padding(
                 padding: const EdgeInsets.only(top: 8),
                 child: Row(
@@ -194,27 +179,27 @@ class _PlaudImportScreenState extends State<PlaudImportScreen> {
                           size: 18, color: context.colors.danger),
                       const SizedBox(width: 8),
                       Expanded(
-                          child: Text(_session.wifiCloseNotice!,
+                          child: Text(session.wifiCloseNotice!,
                               style: const TextStyle(fontSize: 13))),
                     ]),
               ),
-            if (_running &&
-                _session.status == PlaudStatus.syncing &&
-                !_session.closingWifi &&
-                _session.fileIndex > 0) ...[
+            if (running &&
+                session.status == PlaudStatus.syncing &&
+                !session.closingWifi &&
+                session.fileIndex > 0) ...[
               const SizedBox(height: 8),
-              Text(_fileLabel(), style: const TextStyle(fontSize: 13)),
+              Text(_fileLabel(session), style: const TextStyle(fontSize: 13)),
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 8),
                 // A null value shows the indeterminate animation (size unknown).
-                child: LinearProgressIndicator(value: _session.progress),
+                child: LinearProgressIndicator(value: session.progress),
               ),
             ],
-            if (_session.savedCount > 0)
+            if (session.savedCount > 0)
               Padding(
                 padding: const EdgeInsets.only(top: 8),
                 child: Text(
-                    'Saved ${_session.savedCount} recording(s) to the library.'),
+                    'Saved ${session.savedCount} recording(s) to the library.'),
               ),
             const SizedBox(height: 16),
             const Text('Log', style: TextStyle(fontWeight: FontWeight.w700)),
@@ -226,7 +211,7 @@ class _PlaudImportScreenState extends State<PlaudImportScreen> {
                 borderRadius: BorderRadius.circular(8),
               ),
               child: SelectableText(
-                _session.log.isEmpty ? '—' : _session.log.join('\n'),
+                session.log.isEmpty ? '—' : session.log.join('\n'),
                 style: const TextStyle(
                     fontFamily: 'monospace', fontSize: 11, height: 1.4),
               ),
@@ -238,8 +223,7 @@ class _PlaudImportScreenState extends State<PlaudImportScreen> {
   }
 
   /// "Recording 2 of 5 · 2026-11-28 08:59 · 43%"
-  String _fileLabel() {
-    final s = _session;
+  String _fileLabel(PlaudDeviceSession s) {
     final id = s.currentFileId;
     final t = id == null ? null : fileIdTime(id);
     final p = s.progress;

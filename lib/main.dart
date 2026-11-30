@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart' show LicenseEntryWithLineBreaks, LicenseRegistry;
@@ -6,6 +7,7 @@ import 'package:provider/provider.dart';
 
 import 'services/audio/recording_service.dart';
 import 'services/ble/plaud_credentials.dart';
+import 'services/ble/plaud_sync_controller.dart';
 import 'services/library/recording_store.dart';
 import 'services/models/llm_models.dart';
 import 'services/models/speaker_models.dart';
@@ -16,6 +18,7 @@ import 'services/transcription/transcription_jobs.dart';
 import 'settings/settings.dart';
 import 'ui/device_record_screen.dart';
 import 'ui/plaud_devices_screen.dart';
+import 'ui/plaud_import_screen.dart';
 import 'ui/record_screen.dart';
 import 'ui/recordings_screen.dart';
 import 'ui/templates_screen.dart';
@@ -63,8 +66,12 @@ Future<void> main() async {
   final plaudCredentials = PlaudCredentials();
   await plaudCredentials.load();
 
+  final plaudSync = PlaudSyncController(
+      credentials: plaudCredentials, store: recordings, settings: settings);
+
   runApp(LocalScribeApp(
     settings: settings,
+    plaudSync: plaudSync,
     templates: templates,
     recordings: recordings,
     models: models,
@@ -101,6 +108,7 @@ class LocalScribeApp extends StatelessWidget {
   final SpeakerModelManager speakerModels;
   final LlmModelManager llmModels;
   final PlaudCredentials plaudCredentials;
+  final PlaudSyncController plaudSync;
   final TranscriptionJobs jobs;
   final NoteJobs noteJobs;
 
@@ -113,6 +121,7 @@ class LocalScribeApp extends StatelessWidget {
     required this.speakerModels,
     required this.llmModels,
     required this.plaudCredentials,
+    required this.plaudSync,
     required this.jobs,
     required this.noteJobs,
   });
@@ -128,6 +137,7 @@ class LocalScribeApp extends StatelessWidget {
         ChangeNotifierProvider.value(value: speakerModels),
         ChangeNotifierProvider.value(value: llmModels),
         ChangeNotifierProvider.value(value: plaudCredentials),
+        ChangeNotifierProvider.value(value: plaudSync),
         ChangeNotifierProvider.value(value: jobs),
         ChangeNotifierProvider.value(value: noteJobs),
       ],
@@ -152,10 +162,43 @@ class RootShell extends StatefulWidget {
   State<RootShell> createState() => _RootShellState();
 }
 
-class _RootShellState extends State<RootShell> {
+class _RootShellState extends State<RootShell> with WidgetsBindingObserver {
   int _index = 0;
+  StreamSubscription<String>? _notices;
 
   static const _pages = [RecordingsScreen(), TemplatesScreen()];
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    final sync = context.read<PlaudSyncController>();
+    // Short messages from a sync (low battery, an auto-sync that failed): a
+    // snackbar, never a dialog.
+    _notices = sync.notices.listen((text) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(text)));
+    });
+    // Cold start counts as coming to the foreground.
+    WidgetsBinding.instance
+        .addPostFrameCallback((_) => unawaited(sync.autoSyncOnOpen()));
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _notices?.cancel();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(context.read<PlaudSyncController>().autoSyncOnOpen());
+    }
+  }
 
   Future<void> _newRecording() async {
     final cred = context.read<PlaudCredentials>();
@@ -267,7 +310,10 @@ class _RootShellState extends State<RootShell> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: IndexedStack(index: _index, children: _pages),
+      body: Column(children: [
+        Expanded(child: IndexedStack(index: _index, children: _pages)),
+        const _SyncChip(),
+      ]),
       floatingActionButtonLocation: FloatingActionButtonLocation.centerDocked,
       floatingActionButton: _NewButton(onPressed: _newRecording),
       bottomNavigationBar: BottomAppBar(
@@ -298,6 +344,62 @@ class _RootShellState extends State<RootShell> {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// Progress strip shown above the bottom bar while a recorder sync runs, so
+/// an auto-sync (or one left running) is visible from any screen. Tap opens
+/// the sync screen; the cross cancels.
+class _SyncChip extends StatelessWidget {
+  const _SyncChip();
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.watch<PlaudSyncController>();
+    if (!c.busy) return const SizedBox.shrink();
+    final dev = c.device;
+    return AnimatedBuilder(
+      animation: c.session,
+      builder: (context, _) {
+        final text =
+            plaudSyncChipText(c.session, checkingBattery: c.checkingBattery);
+        return Material(
+          color: context.colors.fill,
+          child: InkWell(
+            onTap: dev == null
+                ? null
+                : () => Navigator.of(context).push(MaterialPageRoute(
+                    builder: (_) => PlaudImportScreen(serial: dev.serial))),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 6, 4, 6),
+              child: Row(children: [
+                const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    '${dev?.name ?? 'Recorder'} · $text',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 13),
+                  ),
+                ),
+                if (c.syncing)
+                  IconButton(
+                    tooltip: 'Cancel sync',
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(Icons.close, size: 18),
+                    onPressed: c.session.cancelRequested ? null : c.cancel,
+                  ),
+              ]),
+            ),
+          ),
+        );
+      },
     );
   }
 }

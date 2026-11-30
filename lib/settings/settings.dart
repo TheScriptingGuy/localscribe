@@ -5,6 +5,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/ai_config.dart';
 
+/// The low-battery warning choices (percent; 0 = off) and the default.
+const plaudLowBatteryChoices = [0, 10, 20, 30];
+const defaultPlaudLowBatteryPercent = 20;
+
 /// App-wide settings, persisted to shared_preferences. Notifies listeners so
 /// the Options screen and services stay in sync.
 class Settings extends ChangeNotifier {
@@ -23,6 +27,16 @@ class Settings extends ChangeNotifier {
   /// Show rolling captions while recording (on-device transcription only).
   bool liveCaptions;
 
+  /// Plaud: fast transfer over the recorder's WiFi is the default way to sync.
+  bool plaudFastTransfer;
+
+  /// Plaud: sync a nearby paired recorder when the app opens.
+  bool plaudAutoSync;
+
+  /// Plaud: warn after a sync when the recorder's battery is at or below this
+  /// percentage. 0 = off.
+  int plaudLowBatteryPercent;
+
   Settings({
     TranscriptionConfig? transcription,
     NoteAiConfig? noteAi,
@@ -30,6 +44,9 @@ class Settings extends ChangeNotifier {
     this.noteLanguage = 'auto',
     this.themeMode = ThemeMode.system,
     this.liveCaptions = true,
+    this.plaudFastTransfer = true,
+    this.plaudAutoSync = false,
+    this.plaudLowBatteryPercent = defaultPlaudLowBatteryPercent,
   })  : transcription = transcription ?? TranscriptionConfig(),
         noteAi = noteAi ?? NoteAiConfig(),
         speakers = speakers ?? SpeakerConfig();
@@ -53,6 +70,12 @@ class Settings extends ChangeNotifier {
       }
       noteLanguage = j['noteLanguage'] ?? 'auto';
       liveCaptions = j['liveCaptions'] ?? true;
+      plaudFastTransfer = j['plaudFastTransfer'] ?? true;
+      plaudAutoSync = j['plaudAutoSync'] ?? false;
+      final low = j['plaudLowBatteryPercent'];
+      plaudLowBatteryPercent = plaudLowBatteryChoices.contains(low)
+          ? low as int
+          : defaultPlaudLowBatteryPercent;
       themeMode = ThemeMode.values.firstWhere(
           (m) => m.name == j['themeMode'],
           orElse: () => ThemeMode.system);
@@ -73,6 +96,9 @@ class Settings extends ChangeNotifier {
         'noteLanguage': noteLanguage,
         'themeMode': themeMode.name,
         'liveCaptions': liveCaptions,
+        'plaudFastTransfer': plaudFastTransfer,
+        'plaudAutoSync': plaudAutoSync,
+        'plaudLowBatteryPercent': plaudLowBatteryPercent,
       }),
     );
     notifyListeners();

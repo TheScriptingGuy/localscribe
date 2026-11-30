@@ -40,7 +40,7 @@ class _Entry {
 }
 
 class _DeviceRecordScreenState extends State<DeviceRecordScreen> {
-  static const _workOwner = 'plaud-recording';
+  static const _workOwner = RecordingService.deviceRecordingOwner;
 
   final _session = PlaudDeviceSession();
   StreamSubscription<int>? _markSub;

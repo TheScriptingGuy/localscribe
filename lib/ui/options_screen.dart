@@ -101,6 +101,54 @@ class _OptionsScreenState extends State<OptionsScreen> {
             },
           ),
           const SizedBox(height: 20),
+          _sectionTitle(context, 'Plaud'),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Fast transfer over WiFi'),
+            subtitle: const Text(
+                'Download over the recorder\'s own WiFi. Falls back to '
+                'Bluetooth if it fails.'),
+            value: settings.plaudFastTransfer,
+            onChanged: (v) {
+              settings.plaudFastTransfer = v;
+              settings.save();
+            },
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Auto-sync when the app opens'),
+            subtitle: const Text(
+                'Sync a paired recorder that is nearby. At most once every '
+                '5 minutes.'),
+            value: settings.plaudAutoSync,
+            onChanged: (v) {
+              settings.plaudAutoSync = v;
+              settings.save();
+            },
+          ),
+          const SizedBox(height: 8),
+          DropdownButtonFormField<int>(
+            initialValue: plaudLowBatteryChoices
+                    .contains(settings.plaudLowBatteryPercent)
+                ? settings.plaudLowBatteryPercent
+                : defaultPlaudLowBatteryPercent,
+            decoration: const InputDecoration(
+                labelText: 'Low battery warning',
+                border: OutlineInputBorder()),
+            items: [
+              for (final p in plaudLowBatteryChoices)
+                DropdownMenuItem(
+                    value: p, child: Text(p == 0 ? 'Off' : 'At $p%')),
+            ],
+            onChanged: (v) {
+              if (v == null) return;
+              settings.plaudLowBatteryPercent = v;
+              settings.save();
+            },
+          ),
+          const _Hint('Shown after a sync when the recorder is at or below '
+              'this level.'),
+          const SizedBox(height: 20),
           _sectionTitle(context, 'Transcription AI'),
           _modeToggle(
             onDevice: t.onDevice,

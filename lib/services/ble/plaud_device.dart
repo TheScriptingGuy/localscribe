@@ -25,6 +25,17 @@ enum PlaudStatus {
   error
 }
 
+/// The recorder serial inside an advertisement's manufacturer data: 9 raw
+/// bytes at offset 11 (hex, upper case), or null when the data is too short.
+String? plaudAdvertSerial(Uint8List data) {
+  if (data.length < 20) return null;
+  final sb = StringBuffer();
+  for (var i = 11; i < 20; i++) {
+    sb.write(data[i].toRadixString(16).padLeft(2, '0'));
+  }
+  return sb.toString().toUpperCase();
+}
+
 /// A recording pulled from the device: its file id and the raw `PLAUD.AI`
 /// container bytes (decrypted, reassembled).
 class PlaudDownload {
@@ -822,14 +833,7 @@ class PlaudDeviceSession extends ChangeNotifier {
   /// Hex-encode those bytes directly rather than filtering for printable
   /// ASCII first — that filter drops nearly every byte here (most are < 0x20)
   /// and is why extraction always logged `serial=?` on real hardware.
-  String? _serialIn(Uint8List data) {
-    if (data.length < 20) return null;
-    final sb = StringBuffer();
-    for (var i = 11; i < 20; i++) {
-      sb.write(data[i].toRadixString(16).padLeft(2, '0'));
-    }
-    return sb.toString().toUpperCase();
-  }
+  String? _serialIn(Uint8List data) => plaudAdvertSerial(data);
 
   /// [targetSerial]: when set, two Notes nearby could otherwise answer the
   /// generic `PLAUD_NOTE` name race in either order, and the recorder that

@@ -26,6 +26,16 @@ class RecordingService {
   /// shown. Kept so the notification can come back after a recording.
   static final _work = <String, (String, String)>{};
 
+  /// Work owner of a live recording made on a Plaud recorder (see
+  /// `DeviceRecordScreen`).
+  static const deviceRecordingOwner = 'plaud-recording';
+
+  /// True while the phone microphone is being recorded.
+  static bool get isRecording => _mode == _Mode.recording;
+
+  /// True while [owner] has background work registered.
+  static bool hasWork(String owner) => _work.containsKey(owner);
+
   /// Call once at startup, before runApp.
   static void init() {
     FlutterForegroundTask.initCommunicationPort();
