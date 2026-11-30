@@ -1,6 +1,6 @@
 // LocalScribe native layer: decodes any audio file Android can play (NDK
 // MediaCodec) to 16 kHz mono PCM and transcribes it with whisper.cpp. The
-// decoder is also exposed on its own for speaker recognition (sherpa-onnx).
+// decoder is also exposed on its own for speaker recognition (ggml).
 // Exposed as a small C API for Dart FFI; see lib/localscribe_native.dart.
 
 #include <android/log.h>

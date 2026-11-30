@@ -32,7 +32,7 @@ your mind at any time.
 
 | | What you use | Network |
 |---|---|---|
-| **Fully local** | Phone-mic recording or imported audio, `whisper.cpp` transcription, `sherpa-onnx` speaker recognition, `llama.cpp` notes | None. The app needs no account, and models are the only thing it downloads (once, from Hugging Face, when you choose one). |
+| **Fully local** | Phone-mic recording or imported audio, `whisper.cpp` transcription, speaker recognition (pyannote + WeSpeaker, run with ggml), `llama.cpp` notes | None. The app needs no account, and models are the only thing it downloads (once, from Hugging Face or GitHub, when you choose one). |
 | **Local + your own AI server** | The same, but transcription, speakers or notes run on a server you host or an API you configure | Only to the exact URL you enter |
 | **With a Plaud recorder** | Everything above, plus recordings captured and synced from a Plaud Note over Bluetooth | Plaud's servers are contacted once to set up (see below); after that, Bluetooth only |
 
@@ -46,7 +46,7 @@ required.
 - **Transcribe** audio — on-device via `whisper.cpp`, or via a Whisper-compatible
   HTTP API URL.
 - **Recognise speakers** (Speaker 1, Speaker 2, … renamable to real names) in
-  any language — on-device via `sherpa-onnx`, or via a speaker-recognition
+  any language — on-device (pyannote segmentation 3.0 + WeSpeaker ResNet34-LM, run with ggml), or via a speaker-recognition
   server you host (`server/diarization/`).
 - **Generate AI notes** from a transcript using **templates** (Plaud-style
   defaults + your own), either on-device via `llama.cpp` (GGUF) or via an
@@ -105,8 +105,10 @@ works for every language whisper supports, mixed-language meetings included:
 3. clustering groups the fingerprints into speakers (count detected
    automatically, or set it when you know it).
 
-On-device this runs through [`sherpa-onnx`](https://github.com/k2-fsa/sherpa-onnx);
-the two models (32 MB) download in-app like the whisper models. With **Custom
+On-device this is pyannote segmentation 3.0 + WeSpeaker ResNet34-LM, run with
+ggml (LocalScribe's own engine in `packages/localscribe_native`); the two models
+(16 MB, GGUF) download in-app like the whisper models. pyannote is MIT-licensed
+and WeSpeaker CC BY 4.0, see [MODELS.md](MODELS.md). With **Custom
 API URL** the app uploads the audio to a server you run instead — see
 [`server/diarization/`](server/diarization/) for a ready-made one (same
 models on CPU, or pyannote's own pipeline on a GPU) and the small JSON API.
@@ -136,7 +138,7 @@ of:
 
 | Mode | Transcription | Speaker recognition | Note AI / Ask-AI |
 |---|---|---|---|
-| **On-device** | `whisper.cpp` (GGML model) | `sherpa-onnx` (pyannote + WeSpeaker) | `llama.cpp` (GGUF model) |
+| **On-device** | `whisper.cpp` (GGML model) | ggml (pyannote + WeSpeaker) | `llama.cpp` (GGUF model) |
 | **Custom API URL** | OpenAI-compatible `/v1/audio/transcriptions` | `POST /diarize` ([server/diarization](server/diarization/)) | OpenAI-compatible `/v1/chat/completions` **or** Anthropic `/v1/messages` |
 
 The OpenAI-compatible option also covers Ollama, LM Studio, llama.cpp `server`,
@@ -206,10 +208,8 @@ Other open-source Android apps that run speech recognition on the phone with
   `v*` tag is pushed.
 - **APK:** each CI run uploads the `localscribe-apk` artifact (see below).
 
-The F-Droid build of LocalScribe (built by F-Droid itself) leaves out
-on-device speaker recognition: `sherpa-onnx` ships prebuilt onnxruntime
-libraries, which F-Droid does not allow. `tool/fdroid/prepare.sh` makes that
-variant; the remote speaker API still works there.
+The F-Droid build is made from the same source and has the same features,
+speaker recognition included.
 
 ## Build (cloud CI)
 
@@ -232,7 +232,7 @@ and run `flutter build apk --release`.
 - **Phase 2 ✅** phone-mic recording (background service) + file import wired to
   the transcribe→note flow, Ask-AI chat.
 - **Phase 3 ✅** on-device `whisper.cpp` (FFI + NDK build in CI) + model downloader.
-  Speaker recognition on-device (`sherpa-onnx`) or via a self-hosted API.
+  Speaker recognition on-device (ggml) or via a self-hosted API.
 - **Phase 4 ✅** on-device `llama.cpp` (GGUF) notes + Ask-AI chat, with an
   in-app model downloader (Qwen2.5 / Qwen3). The model stays loaded between
   calls so a follow-up question reuses the transcript it already read; a
