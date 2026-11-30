@@ -1,0 +1,1 @@
+Fixes the recorder's blue light staying on after a WiFi fast transfer: LocalScribe now retries switching the recorder's WiFi off, and the recorder card offers a Turn off button if it is still on.
