@@ -372,7 +372,9 @@ class _SyncChip extends StatelessWidget {
                 : () => Navigator.of(context).push(MaterialPageRoute(
                     builder: (_) => PlaudImportScreen(serial: dev.serial))),
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 6, 4, 6),
+              // Bottom padding keeps the text clear of the "+" button, which
+              // sticks up from the bar below.
+              padding: const EdgeInsets.fromLTRB(16, 6, 4, 42),
               child: Row(children: [
                 const SizedBox(
                   width: 16,
