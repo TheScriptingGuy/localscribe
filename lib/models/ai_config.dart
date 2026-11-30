@@ -165,33 +165,10 @@ class RemoteDiarizationConfig {
 }
 
 /// Speaker recognition ("Speaker 1 / Speaker 2"), run after transcription:
-/// on-device with sherpa-onnx OR a self-hosted API URL.
-/// Which on-device engine does speaker recognition.
-enum SpeakerEngine {
-  /// sherpa-onnx + onnxruntime (not part of the F-Droid build).
-  sherpa('sherpa-onnx'),
-
-  /// LocalScribe's own ggml engine in liblocalscribe_native.
-  ggml('ggml');
-
-  final String label;
-  const SpeakerEngine(this.label);
-
-  static SpeakerEngine? byName(Object? name) {
-    for (final e in values) {
-      if (e.name == name) return e;
-    }
-    return null;
-  }
-}
-
+/// on-device (ggml engine) OR a self-hosted API URL.
 class SpeakerConfig {
   bool enabled;
   bool onDevice;
-
-  /// Null = the build's default (sherpa-onnx, or ggml where sherpa is not
-  /// part of the build).
-  SpeakerEngine? engine;
 
   /// Expected number of speakers; 0 = detect automatically.
   int numSpeakers;
@@ -200,7 +177,6 @@ class SpeakerConfig {
   SpeakerConfig({
     this.enabled = false,
     this.onDevice = true,
-    this.engine,
     this.numSpeakers = 0,
     RemoteDiarizationConfig? remote,
   }) : remote = remote ?? RemoteDiarizationConfig();
@@ -208,7 +184,6 @@ class SpeakerConfig {
   Map<String, dynamic> toJson() => {
         'enabled': enabled,
         'onDevice': onDevice,
-        if (engine != null) 'engine': engine!.name,
         'numSpeakers': numSpeakers,
         'remote': remote.toJson(),
       };
@@ -216,7 +191,6 @@ class SpeakerConfig {
   factory SpeakerConfig.fromJson(Map<String, dynamic> j) => SpeakerConfig(
         enabled: j['enabled'] ?? false,
         onDevice: j['onDevice'] ?? true,
-        engine: SpeakerEngine.byName(j['engine']),
         numSpeakers: j['numSpeakers'] ?? 0,
         remote: j['remote'] != null
             ? RemoteDiarizationConfig.fromJson(

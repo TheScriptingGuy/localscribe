@@ -2,8 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../models/ai_config.dart';
-import '../services/diarization/local_diarizer.dart'
-    show localDiarizerAvailable;
 import '../services/models/llm_models.dart';
 import '../services/models/model_manager.dart';
 import '../services/models/speaker_models.dart';
@@ -191,11 +189,7 @@ class _OptionsScreenState extends State<OptionsScreen> {
               },
             ),
             if (sp.onDevice) ...[
-              if (localDiarizerAvailable) _engineDropdown(sp, settings),
-              _speakerModelsTile(
-                  context,
-                  effectiveSpeakerEngine(sp,
-                      sherpaAvailable: localDiarizerAvailable)),
+              _speakerModelsTile(context),
             ]
             else ...[
               _field('Speaker API URL', sp.remote.baseUrl,
@@ -324,57 +318,34 @@ class _OptionsScreenState extends State<OptionsScreen> {
     );
   }
 
-  /// Developer option: which on-device engine recognises speakers.
-  Widget _engineDropdown(SpeakerConfig sp, Settings settings) => Padding(
-        padding: const EdgeInsets.only(top: 12),
-        child: DropdownButtonFormField<SpeakerEngine>(
-          initialValue: sp.engine ?? SpeakerEngine.sherpa,
-          decoration: const InputDecoration(
-              labelText: 'Speaker recognition engine (advanced)'),
-          items: [
-            for (final e in SpeakerEngine.values)
-              DropdownMenuItem(
-                  value: e,
-                  child: Text(e == SpeakerEngine.sherpa
-                      ? '${e.label} (default)'
-                      : e.label)),
-          ],
-          onChanged: (v) {
-            if (v == null) return;
-            setState(() => sp.engine = v);
-            settings.save();
-          },
-        ),
-      );
-
-  Widget _speakerModelsTile(BuildContext context, SpeakerEngine engine) {
+  Widget _speakerModelsTile(BuildContext context) {
     final m = context.watch<SpeakerModelManager>();
-    final ready = m.ready(engine);
-    final downloading = m.downloading(engine);
-    final error = ready || downloading ? null : m.error(engine);
+    final ready = m.ready;
+    final downloading = m.downloading;
+    final error = ready || downloading ? null : m.error;
     final String status;
     final Widget trailing;
     if (ready) {
-      status = '${formatBytes(m.totalBytes(engine))} · audio stays on this phone';
+      status = '${formatBytes(m.totalBytes)} · audio stays on this phone';
       trailing = IconButton(
         tooltip: 'Delete',
         icon: const Icon(Icons.delete_outline),
-        onPressed: () => m.deleteAll(engine),
+        onPressed: m.deleteAll,
       );
     } else if (downloading) {
-      status = 'Downloading ${(m.progress(engine) * 100).floor()}%';
+      status = 'Downloading ${(m.progress * 100).floor()}%';
       trailing = IconButton(
         tooltip: 'Stop',
         icon: const Icon(Icons.close),
-        onPressed: () => m.cancelAll(engine),
+        onPressed: m.cancelAll,
       );
     } else {
       status = error ??
-          '${formatBytes(m.totalBytes(engine))} · download once, then works offline';
+          '${formatBytes(m.totalBytes)} · download once, then works offline';
       trailing = IconButton(
         tooltip: 'Download',
         icon: const Icon(Icons.download),
-        onPressed: () => m.downloadAll(engine),
+        onPressed: m.downloadAll,
       );
     }
     return Card(
@@ -397,7 +368,7 @@ class _OptionsScreenState extends State<OptionsScreen> {
           if (downloading)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-              child: LinearProgressIndicator(value: m.progress(engine)),
+              child: LinearProgressIndicator(value: m.progress),
             ),
         ],
       ),

@@ -11,11 +11,11 @@ import '../ai/ai_types.dart';
 import '../transcription/transcriber.dart';
 import 'diarizer.dart';
 
-/// Speaker recognition on the phone with LocalScribe's own ggml engine (the
-/// same pyannote segmentation + WeSpeaker embeddings sherpa-onnx runs, in
+/// Speaker recognition on the phone with LocalScribe's own ggml engine
+/// (pyannote segmentation 3.0 + WeSpeaker ResNet34-LM, in
 /// liblocalscribe_native.so): MediaCodec decode, then one native call that
 /// segments, embeds, clusters and returns the turns. Audio never leaves the
-/// device. Unlike sherpa-onnx it can be cancelled while it runs.
+/// device. It can be cancelled while it runs.
 class GgmlDiarizer implements Diarizer {
   final File segmentationModel;
   final File embeddingModel;
