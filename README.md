@@ -169,6 +169,12 @@ What happens afterwards depends on how you want to work:
 - **Bluetooth only (default for syncing and recording).** Recordings are
   pulled from the recorder, and recording is started, paused and stopped,
   over Bluetooth. Nothing more goes to Plaud, and nothing is uploaded.
+- **WiFi fast transfer (optional).** Recordings can instead come over the
+  recorder's own WiFi hotspot, which the phone joins temporarily (the recorder
+  never reaches the internet). It falls back to Bluetooth if it fails. The
+  *Plaud* section in Options remembers this choice, can sync a nearby paired
+  recorder when the app opens (at most once every 5 minutes), and shows a
+  warning after a sync when the recorder's battery is low.
 - **Plaud cloud download (optional).** If your recordings are already in your
   Plaud cloud (for example because the Plaud app synced them), LocalScribe
   can list and download them with the same sign-in, which is faster than
