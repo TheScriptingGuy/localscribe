@@ -8,9 +8,11 @@ import 'package:provider/provider.dart';
 
 import '../models/recording.dart';
 import '../services/ai/ai_types.dart';
+import '../services/ble/plaud_credentials.dart';
 import '../services/library/recording_store.dart';
 import '../services/transcription/transcription_jobs.dart';
 import 'format.dart';
+import 'library_view.dart';
 import 'options_screen.dart';
 import 'recording_detail_screen.dart';
 import 'theme.dart';
@@ -79,7 +81,7 @@ class RecordingsScreen extends StatefulWidget {
 
 class _RecordingsScreenState extends State<RecordingsScreen> {
   final _search = TextEditingController();
-  RecordingSource? _source; // null = all
+  LibraryFilter _filter = const LibraryFilter.all();
 
   @override
   void dispose() {
@@ -100,11 +102,28 @@ class _RecordingsScreenState extends State<RecordingsScreen> {
     final jobs = context.watch<TranscriptionJobs>();
     final q = _search.text.trim().toLowerCase();
     final all = store.all;
+    final creds = context.read<PlaudCredentials>();
+    final filters = libraryFilters(all, recorderLabel: (serial) {
+      final name = creds.deviceBySerial(serial)?.name;
+      return defaultRecorderLabel(serial,
+          name: name == null || name.isEmpty ? 'Plaud' : name);
+    });
+    // A recorder whose last recording was deleted drops its chip; fall back
+    // to everything rather than showing an empty list with no way out.
+    final filter =
+        filters.any((f) => f.filter == _filter) ? _filter : const LibraryFilter.all();
     final items = all
-        .where((r) => _source == null || r.source == _source)
+        .where(filter.matches)
         .where((r) => _matches(r, q))
         .toList();
-    final filtering = q.isNotEmpty || _source != null;
+    final filtering = q.isNotEmpty || filter != const LibraryFilter.all();
+    // Flat list rows: a day header (String) or a recording.
+    final rows = <Object>[
+      for (final g in groupByDay(items, (r) => r.createdAt)) ...[
+        g.label,
+        ...g.items,
+      ],
+    ];
 
     return Scaffold(
       appBar: AppBar(
@@ -115,7 +134,7 @@ class _RecordingsScreenState extends State<RecordingsScreen> {
       ),
       body: ListView.builder(
         padding: const EdgeInsets.only(bottom: 120),
-        itemCount: items.length + 4,
+        itemCount: rows.length + 4,
         itemBuilder: (_, i) {
           if (i == 0) return const PageHeader('All files');
           if (i == 1) {
@@ -147,10 +166,8 @@ class _RecordingsScreenState extends State<RecordingsScreen> {
                 spacing: 8,
                 runSpacing: 8,
                 children: [
-                  _filterChip('All', null),
-                  _filterChip('Phone', RecordingSource.mic),
-                  _filterChip('Imported', RecordingSource.import),
-                  _filterChip('Plaud', RecordingSource.plaud),
+                  for (final f in filters)
+                    _filterChip(f.label, f.filter, filter),
                 ],
               ),
             );
@@ -164,9 +181,21 @@ class _RecordingsScreenState extends State<RecordingsScreen> {
                     style: TextStyle(color: context.colors.muted)),
               );
             }
-            return const Divider(height: 1, indent: 24, endIndent: 24);
+            // The first day header follows directly.
+            return const SizedBox.shrink();
           }
-          final r = items[i - 4];
+          final row = rows[i - 4];
+          if (row is String) {
+            return Padding(
+              padding: const EdgeInsets.fromLTRB(24, 16, 24, 4),
+              child: Text(row,
+                  style: TextStyle(
+                      color: context.colors.muted,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600)),
+            );
+          }
+          final r = row as Recording;
           return Column(
             children: [
               _RecordingRow(
@@ -184,18 +213,19 @@ class _RecordingsScreenState extends State<RecordingsScreen> {
     );
   }
 
-  Widget _filterChip(String label, RecordingSource? source) => ChoiceChip(
+  Widget _filterChip(String label, LibraryFilter value, LibraryFilter current) =>
+      ChoiceChip(
         // Explicit colour: the theme's state-dependent label style is not
         // applied to unselected chips, which left them white on grey.
         label: Text(label,
             style: TextStyle(
                 fontSize: 13,
-                color: _source == source
+                color: current == value
                     ? context.colors.inverse
                     : context.colors.text)),
-        selected: _source == source,
+        selected: current == value,
         showCheckmark: false,
-        onSelected: (_) => setState(() => _source = source),
+        onSelected: (_) => setState(() => _filter = value),
       );
 
   /// One line of what the recording says: the newest note's first text line,
