@@ -69,6 +69,9 @@ class PlaudDeviceCred {
     this.wifiClosePending = false,
   });
 
+  /// True when this phone holds the recorder's key (not just its serial).
+  bool get isPaired => publicKey.length == 256 && publicKey.any((b) => b != 0);
+
   Map<String, dynamic> toJson() => {
         'serial': serial,
         'name': name,

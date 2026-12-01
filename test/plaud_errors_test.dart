@@ -116,7 +116,8 @@ void main() {
       expect(
           describePlaudError(TimeoutException(
               'no wrapped-key response (key not enrolled?)')),
-          startsWith("The recorder didn't accept this phone."));
+          allOf(startsWith("Couldn't set up a secure link"),
+              contains('stop the recording on the recorder first.')));
       expect(
           describePlaudError(Exception(
               'GenericFailure{code: ConnectionError.failedToConnect, '
@@ -127,15 +128,31 @@ void main() {
           'Turn Bluetooth on and try again.');
     });
 
-    test('a busy recorder says to stop the recording', () {
+    test('a busy recorder says to stop the recording on the recorder', () {
       expect(describePlaudError(StateError('recorder busy')),
-          'The recorder is busy recording. Stop the recording and try again.');
+          'Stop the recording on the recorder first. Then try again.');
+      expect(plaudStopRecordingHint,
+          'Stop the recording on the recorder first.');
+    });
+
+    test('a failed handshake hints at a recording and at pairing, not "busy"',
+        () {
+      final text = describePlaudError(
+          TimeoutException('no wrapped-key response (key not enrolled?)'));
+      expect(text, contains('If it is recording'));
+      expect(text, contains('sign in to Plaud again'));
+      expect(text, isNot(contains('busy')));
     });
 
     test('WiFi fast transfer failures suggest turning off VPN or fast transfer',
         () {
       expect(describePlaudError(StateError('could not join PLAUD688B')),
           startsWith("Couldn't join the recorder's WiFi."));
+      expect(plaudVpnHint, 'If a VPN is on, turn it off and try again.');
+      expect(describePlaudError(StateError('could not join PLAUD688B')),
+          contains(plaudVpnHint));
+      expect(describePlaudError(StateError('recorder refused WiFi (status 3)')),
+          contains(plaudVpnHint));
       expect(describePlaudError(StateError('recorder refused WiFi (status 3)')),
           startsWith("Fast transfer didn't work."));
       expect(

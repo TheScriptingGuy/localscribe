@@ -22,10 +22,11 @@ import '../services/ble/plaud_import.dart';
 import '../services/library/recording_store.dart';
 import '../services/plaud/plaud_auth.dart';
 import '../services/plaud/plaud_cloud_api.dart';
+import '../services/plaud/plaud_cloud_progress.dart';
 import 'mfa_code.dart';
 import 'plaud_device_text.dart';
 import 'plaud_errors.dart';
-import 'plaud_import_screen.dart';
+import 'plaud_device_screen.dart';
 import 'theme.dart';
 
 /// Plaud account + devices. Sign in once with email/password and every recorder
@@ -54,6 +55,10 @@ class _PlaudDevicesScreenState extends State<PlaudDevicesScreen> {
   /// recorder that did not show up is not shown before there is a result.
   bool _scanDone = false;
   String? _error;
+
+  /// The latest cloud sync's progress or result, and the account it ran for.
+  PlaudCloudProgress? _cloud;
+  String? _cloudAccountId;
   final Set<String> _nearbyIds = {};
   final Set<String> _nearbySerials = {};
   final Set<String> _checkingBattery = {};
@@ -257,7 +262,10 @@ class _PlaudDevicesScreenState extends State<PlaudDevicesScreen> {
     }
   }
 
-  Future<void> _syncCloud(PlaudAccount account) async {
+  /// Brings the cloud recordings of [account] that are not in the library yet
+  /// into it, or, with [only], just those (a retry of earlier failures).
+  Future<void> _syncCloud(PlaudAccount account,
+      {List<PlaudCloudRecording>? only}) async {
     if ((account.accessToken ?? '').isEmpty &&
         (account.refreshToken ?? '').isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -268,60 +276,124 @@ class _PlaudDevicesScreenState extends State<PlaudDevicesScreen> {
     // using the refresh token, so cloud sync keeps working without a new
     // password and MFA code.
     final auth = PlaudAuth(save: context.read<PlaudCredentials>().save);
+    final store = context.read<RecordingStore>();
+    final progress = PlaudCloudProgress(retry: only != null);
+    void tick() {
+      if (mounted) setState(() {});
+    }
+
     setState(() {
       _busy = true;
       _error = null;
+      _cloud = progress;
+      _cloudAccountId = account.userId;
     });
     try {
       final api = PlaudCloudApi(baseUrl: account.apiBase);
-      final recs = await auth.run(account, (t) => api.listRecordings(t));
-      // Newest first (start at the most recent recording).
-      recs.sort((a, b) => b.startTimeMs.compareTo(a.startTimeMs));
-      if (!mounted) return;
-      final store = context.read<RecordingStore>();
-      // Skip what an earlier cloud sync already brought in.
-      final have = store.plaudCloudIds;
-      final todo = [
-        for (final r in recs)
-          if (!have.contains(r.id)) r,
-      ];
+      List<PlaudCloudRecording> todo;
+      if (only != null) {
+        todo = only;
+      } else {
+        final recs = await auth.run(account, (t) => api.listRecordings(t));
+        // Newest first (start at the most recent recording).
+        recs.sort((a, b) => b.startTimeMs.compareTo(a.startTimeMs));
+        // Skip what an earlier cloud sync already brought in.
+        final have = store.plaudCloudIds;
+        todo = [
+          for (final r in recs)
+            if (!have.contains(r.id)) r,
+        ];
+      }
+      progress.start(todo.length);
+      tick();
       final tmp = await getTemporaryDirectory();
       final dio = Dio();
-      var saved = 0;
-      var failed = 0;
-      String? firstError;
-      for (final r in todo) {
+      for (var i = 0; i < todo.length; i++) {
+        final r = todo[i];
+        progress.begin(r);
+        tick();
         try {
           await _importCloudRecording(account, auth, api, dio, store, tmp, r);
-          saved++;
+          progress.succeeded();
         } on PlaudSessionExpired catch (e) {
           // No point trying the remaining files with a dead sign-in.
-          failed++;
-          firstError ??= describePlaudError(e);
+          progress.failedAll(todo.skip(i), describePlaudError(e));
           break;
         } catch (e) {
           debugPrint('Plaud cloud recording ${r.id} failed: $e');
-          failed++;
-          firstError ??= describePlaudError(e);
+          progress.failed(r, describePlaudError(e));
         }
+        tick();
       }
+      progress.finish();
       if (!mounted) return;
-      setState(() {
-        _busy = false;
-        if (failed > 0) _error = '$failed recording(s) failed: $firstError';
-      });
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(todo.isEmpty
-              ? 'Plaud cloud: nothing new'
-              : 'Synced $saved recording(s) from Plaud cloud')));
+      setState(() => _busy = false);
     } catch (e) {
       debugPrint('Plaud cloud sync failed: $e');
       if (!mounted) return;
       setState(() {
         _busy = false;
+        _cloud = null;
         _error = describePlaudError(e);
       });
     }
+  }
+
+  /// The cloud sync status under [a]'s button: "Downloading 3 of 12…" with a
+  /// bar while it runs, then the result inline ("Nothing new", or what was
+  /// synced and the files that failed, with a Retry).
+  List<Widget> _cloudStatus(PlaudAccount a) {
+    final c = _cloud;
+    if (c == null || _cloudAccountId != a.userId) return const [];
+    final muted = TextStyle(color: context.colors.muted, fontSize: 13);
+    return [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(4, 8, 4, 0),
+        child: Row(children: [
+          Expanded(
+            child: Text(c.text,
+                style: c.finished
+                    ? const TextStyle(fontWeight: FontWeight.w600)
+                    : muted),
+          ),
+          if (c.finished)
+            IconButton(
+              tooltip: 'Dismiss',
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.close, size: 18),
+              onPressed: () => setState(() => _cloud = null),
+            ),
+        ]),
+      ),
+      if (c.running)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(4, 6, 4, 0),
+          child: LinearProgressIndicator(value: c.fraction),
+        ),
+      if (c.finished && c.failures.isNotEmpty) ...[
+        for (final f in c.failures.take(5))
+          Padding(
+            padding: const EdgeInsets.fromLTRB(4, 4, 4, 0),
+            child: Text('${f.label}: ${f.message}',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: context.colors.danger, fontSize: 13)),
+          ),
+        if (c.failures.length > 5)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(4, 4, 4, 0),
+            child: Text('and ${c.failures.length - 5} more', style: muted),
+          ),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            onPressed: _busy ? null : () => _syncCloud(a, only: c.retryList),
+            icon: const Icon(Icons.refresh, size: 18),
+            label: Text('Retry ${c.failures.length} failed'),
+          ),
+        ),
+      ],
+    ];
   }
 
   /// Downloads one cloud recording of [account] and adds it to the library.
@@ -671,6 +743,7 @@ class _PlaudDevicesScreenState extends State<PlaudDevicesScreen> {
           icon: const Icon(Icons.cloud_download_outlined),
           label: Text(_busy ? 'Syncing…' : 'Sync recordings from Plaud cloud'),
         ),
+        ..._cloudStatus(a),
         const SizedBox(height: 8),
         const Divider(),
       ];
@@ -894,7 +967,7 @@ class _PlaudDevicesScreenState extends State<PlaudDevicesScreen> {
   Future<void> _openSync(PlaudDeviceCred d) async {
     _abortBattery();
     await Navigator.of(context).push(MaterialPageRoute(
-        builder: (_) => PlaudImportScreen(serial: d.serial)));
+        builder: (_) => PlaudDeviceScreen(serial: d.serial)));
     if (mounted) _autoRefresh();
   }
 
@@ -1013,20 +1086,7 @@ class _PlaudDevicesScreenState extends State<PlaudDevicesScreen> {
     );
   }
 
-  String _modelLabel(String serial) {
-    switch (serial.length >= 3 ? serial.substring(0, 3) : '') {
-      case '881':
-        return 'Note Pro';
-      case '882':
-        return 'NotePin S';
-      case '880':
-        return 'NotePin';
-      case '860':
-        return 'Plaud One';
-      default:
-        return 'Plaud Note';
-    }
-  }
+  String _modelLabel(String serial) => plaudModelLabel(serial);
 
   Widget _badge(String label, Color? bg, Color? fg) => Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),

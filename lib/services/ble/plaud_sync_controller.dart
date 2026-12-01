@@ -59,6 +59,21 @@ String plaudSyncChipText(PlaudDeviceSession s, {bool checkingBattery = false}) {
   };
 }
 
+/// The few characters of progress the library header chip has room for:
+/// "3/12" while files transfer, "…" before that, "Battery" for the check
+/// after a sync.
+String plaudSyncChipShort(
+    {required PlaudStatus status,
+    required int fileIndex,
+    required int fileCount,
+    bool checkingBattery = false}) {
+  if (checkingBattery) return 'Battery';
+  if (status == PlaudStatus.syncing && fileIndex > 0) {
+    return '$fileIndex/$fileCount';
+  }
+  return '…';
+}
+
 /// Runs the recorder sync for the whole app, so the sync screen, the
 /// auto-sync on open and the progress chip all show the same session. Every
 /// sync goes through [sync], so the library dedupe, the WiFi close/retry

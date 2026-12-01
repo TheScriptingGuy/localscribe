@@ -12,6 +12,7 @@ import '../services/library/recording_store.dart';
 import '../services/transcription/transcription_jobs.dart';
 import 'format.dart';
 import 'options_screen.dart';
+import 'plaud_status_chip.dart';
 import 'recording_detail_screen.dart';
 import 'theme.dart';
 
@@ -111,7 +112,7 @@ class _RecordingsScreenState extends State<RecordingsScreen> {
         centerTitle: false,
         titleSpacing: 24,
         title: const Text('LocalScribe'),
-        actions: const [OptionsButton()],
+        actions: const [PlaudStatusChip(), OptionsButton()],
       ),
       body: ListView.builder(
         padding: const EdgeInsets.only(bottom: 120),

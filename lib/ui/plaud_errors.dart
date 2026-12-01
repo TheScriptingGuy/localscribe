@@ -34,6 +34,14 @@ String describePlaudError(Object e) {
 const plaudNotFoundHint =
     'Not showing up? Close the Plaud app, it may be connected to your recorder.';
 
+/// Shown when the recorder is busy recording, or when the secure handshake
+/// fails (a recorder that is recording does not take part in it).
+const plaudStopRecordingHint = 'Stop the recording on the recorder first.';
+
+/// Added to the failures of the WiFi link (fast transfer): a VPN on the phone
+/// can keep it from joining the recorder's own network.
+const plaudVpnHint = 'If a VPN is on, turn it off and try again.';
+
 const _closeBy = 'Keep the recorder close to your phone and try again.';
 const _closeApp = 'Not working? Close the Plaud app, it may be connected to '
     'your recorder.';
@@ -121,7 +129,7 @@ String? _serverMessage(String text) {
 /// lower case.
 String? _describeDevice(String text) {
   if (text.contains('busy') || text.contains('already recording')) {
-    return 'The recorder is busy recording. Stop the recording and try again.';
+    return '$plaudStopRecordingHint Then try again.';
   }
   if (text.contains('lost the connection to the recorder')) {
     return 'Lost the connection to the recorder. It keeps recording until you '
@@ -138,21 +146,25 @@ String? _describeDevice(String text) {
   if (text.contains('connect timeout')) {
     return "Couldn't connect to the recorder. $_closeBy $_closeApp";
   }
+  // The handshake times out both when the recorder is recording (the
+  // recorder's state reply is not decoded, so busy can't be told apart) and
+  // when this phone's key was never enrolled.
   if (text.contains('wrapped-key') || text.contains('key not enrolled')) {
-    return "The recorder didn't accept this phone. Sign in to Plaud again to "
-        'pair it, then try again.';
+    return "Couldn't set up a secure link with the recorder. If it is "
+        'recording, ${plaudStopRecordingHint.toLowerCase()} Otherwise sign in '
+        'to Plaud again to pair this phone, then try again.';
   }
   if (text.contains('mac check failed')) {
     return 'The recorder connection was interrupted. $_closeBy';
   }
   if (text.contains('could not join')) {
-    return "Couldn't join the recorder's WiFi. Turn off any VPN and try again, "
-        'or turn off fast transfer.';
+    return "Couldn't join the recorder's WiFi. $plaudVpnHint Or turn off fast "
+        'transfer in Options.';
   }
   if (text.contains('wifi') ||
       text.contains('recorder refused')) {
-    return "Fast transfer didn't work. Turn off any VPN and try again, or turn "
-        'off fast transfer.';
+    return "Fast transfer didn't work. $plaudVpnHint Or turn off fast transfer "
+        'in Options.';
   }
   if (text.contains('no reply to op') ||
       text.contains('no file-list response') ||

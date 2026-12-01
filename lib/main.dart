@@ -18,9 +18,11 @@ import 'services/transcription/transcription_jobs.dart';
 import 'settings/settings.dart';
 import 'ui/device_record_screen.dart';
 import 'ui/plaud_devices_screen.dart';
-import 'ui/plaud_import_screen.dart';
+import 'ui/plaud_device_screen.dart';
+import 'ui/plaud_recorder_picker.dart';
 import 'ui/record_screen.dart';
 import 'ui/recordings_screen.dart';
+import 'ui/sheet_action.dart';
 import 'ui/templates_screen.dart';
 import 'ui/theme.dart';
 
@@ -216,14 +218,14 @@ class _RootShellState extends State<RootShell> with WidgetsBindingObserver {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              _SheetAction(
+              SheetAction(
                 icon: Icons.mic_none,
                 title: 'Record',
                 subtitle: 'Capture with the phone microphone',
                 onTap: () => Navigator.pop(ctx, 'record'),
               ),
               if (recorders.isNotEmpty)
-                _SheetAction(
+                SheetAction(
                   icon: Icons.settings_remote_outlined,
                   title: recorders.length == 1
                       ? 'Record on ${recorders.first.name}'
@@ -231,13 +233,13 @@ class _RootShellState extends State<RootShell> with WidgetsBindingObserver {
                   subtitle: 'Start your Plaud recorder from here, with highlights',
                   onTap: () => Navigator.pop(ctx, 'device'),
                 ),
-              _SheetAction(
+              SheetAction(
                 icon: Icons.upload_file_outlined,
                 title: 'Import audio',
                 subtitle: 'MP3, M4A, WAV and other audio files',
                 onTap: () => Navigator.pop(ctx, 'import'),
               ),
-              _SheetAction(
+              SheetAction(
                 icon: Icons.bluetooth_outlined,
                 title: 'Plaud devices',
                 subtitle: 'Pair and sync recordings from your Plaud recorders',
@@ -252,7 +254,7 @@ class _RootShellState extends State<RootShell> with WidgetsBindingObserver {
     if (choice == 'device') {
       final dev = recorders.length == 1
           ? recorders.first
-          : await _pickRecorder(recorders);
+          : await pickPlaudRecorder(context, recorders);
       if (dev != null && mounted) {
         Navigator.of(context).push(MaterialPageRoute(
             builder: (_) => DeviceRecordScreen(device: dev)));
@@ -271,48 +273,13 @@ class _RootShellState extends State<RootShell> with WidgetsBindingObserver {
     }
   }
 
-  /// Which recorder to record on, when more than one is paired.
-  Future<PlaudDeviceCred?> _pickRecorder(List<PlaudDeviceCred> recorders) {
-    final cred = context.read<PlaudCredentials>();
-    final multi = cred.accounts.length > 1;
-    return showModalBottomSheet<PlaudDeviceCred>(
-        context: context,
-        showDragHandle: true,
-        builder: (ctx) => SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(8, 0, 8, 16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                  child: Text('Which recorder?',
-                      style: Theme.of(ctx).textTheme.titleLarge),
-                ),
-                for (final d in recorders)
-                  _SheetAction(
-                    icon: Icons.settings_remote_outlined,
-                    title: d.name,
-                    subtitle: multi
-                        ? 'Serial ${d.serial} · '
-                            '${cred.accountFor(d.serial)?.fullLabel ?? ''}'
-                        : 'Serial ${d.serial}',
-                    onTap: () => Navigator.pop(ctx, d),
-                  ),
-              ],
-            ),
-          ),
-        ),
-      );
-  }
-
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       body: Column(children: [
         Expanded(child: IndexedStack(index: _index, children: _pages)),
-        const _SyncChip(),
+        // On the library tab the header chip shows the progress.
+        if (_index != 0) const _SyncChip(),
       ]),
       floatingActionButtonLocation: FloatingActionButtonLocation.centerDocked,
       floatingActionButton: _NewButton(onPressed: _newRecording),
@@ -349,8 +316,10 @@ class _RootShellState extends State<RootShell> with WidgetsBindingObserver {
 }
 
 /// Progress strip shown above the bottom bar while a recorder sync runs, so
-/// an auto-sync (or one left running) is visible from any screen. Tap opens
-/// the sync screen; the cross cancels.
+/// an auto-sync (or one left running) is visible on the other tabs too (the
+/// library shows it in its header chip). Tap opens the recorder's page; the
+/// cross cancels. The middle is left free for the "+" button, which sticks up
+/// from the bar below.
 class _SyncChip extends StatelessWidget {
   const _SyncChip();
 
@@ -370,33 +339,44 @@ class _SyncChip extends StatelessWidget {
             onTap: dev == null
                 ? null
                 : () => Navigator.of(context).push(MaterialPageRoute(
-                    builder: (_) => PlaudImportScreen(serial: dev.serial))),
-            child: Padding(
-              // Bottom padding keeps the text clear of the "+" button, which
-              // sticks up from the bar below.
-              padding: const EdgeInsets.fromLTRB(16, 6, 4, 42),
+                    builder: (_) => PlaudDeviceScreen(serial: dev.serial))),
+            child: SizedBox(
+              height: 40,
               child: Row(children: [
-                const SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                ),
-                const SizedBox(width: 12),
                 Expanded(
-                  child: Text(
-                    '${dev?.name ?? 'Recorder'} · $text',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 13),
+                  child: Row(children: [
+                    const SizedBox(width: 16),
+                    const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        '${dev?.name ?? 'Recorder'} · $text',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 13),
+                      ),
+                    ),
+                  ]),
+                ),
+                const SizedBox(width: 96),
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: c.syncing
+                        ? IconButton(
+                            tooltip: 'Cancel sync',
+                            visualDensity: VisualDensity.compact,
+                            icon: const Icon(Icons.close, size: 18),
+                            onPressed:
+                                c.session.cancelRequested ? null : c.cancel,
+                          )
+                        : null,
                   ),
                 ),
-                if (c.syncing)
-                  IconButton(
-                    tooltip: 'Cancel sync',
-                    visualDensity: VisualDensity.compact,
-                    icon: const Icon(Icons.close, size: 18),
-                    onPressed: c.session.cancelRequested ? null : c.cancel,
-                  ),
               ]),
             ),
           ),
@@ -429,36 +409,6 @@ class _NewButton extends StatelessWidget {
           ),
         ),
       ),
-    );
-  }
-}
-
-class _SheetAction extends StatelessWidget {
-  final IconData icon;
-  final String title;
-  final String subtitle;
-  final VoidCallback onTap;
-  const _SheetAction({
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return ListTile(
-      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-      leading: CircleAvatar(
-        radius: 24,
-        backgroundColor: context.colors.fill,
-        foregroundColor: context.colors.text,
-        child: Icon(icon),
-      ),
-      title: Text(title,
-          style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
-      subtitle: Text(subtitle),
-      onTap: onTap,
     );
   }
 }
