@@ -31,6 +31,21 @@ String formatRelativeDate(DateTime t, {DateTime? now}) {
   return DateFormat('d MMM y').format(t);
 }
 
+/// Day header in the library: "Today", "Yesterday", then "Thu, Nov 26" (with
+/// the year when it is not the current one), in the device locale. Compares
+/// calendar days, so a recording at 23:59 is still "Yesterday" at 00:01.
+String formatDayHeader(DateTime t, {DateTime? now}) {
+  now ??= DateTime.now();
+  // UTC midnights, so a daylight-saving day (23 or 25 hours) still counts as 1.
+  final days = DateTime.utc(now.year, now.month, now.day)
+      .difference(DateTime.utc(t.year, t.month, t.day))
+      .inDays;
+  if (days == 0) return 'Today';
+  if (days == 1) return 'Yesterday';
+  if (t.year == now.year) return DateFormat.MMMEd().format(t);
+  return DateFormat.yMMMEd().format(t);
+}
+
 /// Compact length: "36s", "12m", "1h 5m".
 String formatShortDuration(Duration d) {
   if (d.inMinutes == 0) return '${d.inSeconds}s';

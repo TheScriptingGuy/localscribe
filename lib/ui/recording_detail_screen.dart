@@ -140,13 +140,7 @@ class _RecordingDetailScreenState extends State<RecordingDetailScreen> {
       ),
     );
     if (name == null) return;
-    setState(() {
-      if (name.isEmpty) {
-        rec.speakerNames.remove(id);
-      } else {
-        rec.speakerNames[id] = name;
-      }
-    });
+    setState(() => rec.setSpeakerName(id, name));
     await store.save(rec);
   }
 
@@ -585,9 +579,14 @@ class _TranscriptParagraph extends StatelessWidget {
                 ),
                 if (name != null) ...[
                   const SizedBox(width: 16),
-                  InkWell(
-                    onTap: onSpeakerTap,
-                    borderRadius: BorderRadius.circular(6),
+                  PopupMenuButton<String>(
+                    enabled: onSpeakerTap != null,
+                    tooltip: 'Speaker options',
+                    onSelected: (_) => onSpeakerTap?.call(),
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(
+                          value: 'rename', child: Text('Rename speaker')),
+                    ],
                     child: Padding(
                       padding: const EdgeInsets.symmetric(vertical: 2),
                       child: Text(

@@ -144,9 +144,26 @@ class Recording {
 
   Duration get duration => Duration(milliseconds: durationMs);
 
+  /// The name shown for a speaker nobody has named: "S2" -> "Speaker 2".
+  static String defaultSpeakerName(String id) =>
+      'Speaker ${id.replaceFirst('S', '')}';
+
   /// Display name for a speaker id: the given name, else "Speaker N".
   String speakerName(String id) =>
-      speakerNames[id] ?? 'Speaker ${id.replaceFirst('S', '')}';
+      speakerNames[id] ?? defaultSpeakerName(id);
+
+  /// Names speaker [id] in the whole recording: every segment of that speaker
+  /// shows [name] in the transcript and in exports. A blank name, or the
+  /// default one, removes the mapping again. Giving the name another speaker
+  /// already has merges the two. The caller saves the recording.
+  void setSpeakerName(String id, String name) {
+    final n = name.trim();
+    if (n.isEmpty || n == defaultSpeakerName(id)) {
+      speakerNames.remove(id);
+    } else {
+      speakerNames[id] = n;
+    }
+  }
 
   /// The transcript as fed to note generation and Ask-AI: "Name: text" lines
   /// when speakers are known, plain text otherwise.
