@@ -81,31 +81,33 @@ class _PlaudStatusChipState extends State<PlaudStatusChip> {
                           : () => startPlaudSync(context, dev, report: true),
                   onLongPress: () => _openDevice(dev),
                   child: Padding(
-                    padding: EdgeInsets.fromLTRB(10, 7, multi ? 4 : 10, 7),
+                    padding: EdgeInsets.fromLTRB(10, 7, multi ? 2 : 10, 7),
                     child: Row(mainAxisSize: MainAxisSize.min, children: [
-                      if (busy)
+                      if (busy) ...[
                         const SizedBox(
                           width: 14,
                           height: 14,
                           child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      else
-                        const Icon(Icons.headphones_outlined, size: 16),
-                      const SizedBox(width: 6),
+                        ),
+                        const SizedBox(width: 6),
+                      ],
+                      // Narrow, so the "LocalScribe" title keeps its room.
                       ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 80),
+                        constraints: const BoxConstraints(maxWidth: 64),
                         child: Text(dev.name,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
-                                fontSize: 13, fontWeight: FontWeight.w600)),
+                                fontSize: 12, fontWeight: FontWeight.w600)),
                       ),
                       if (trailing != null) ...[
-                        const SizedBox(width: 6),
+                        const SizedBox(width: 5),
                         Text(trailing,
                             style: TextStyle(
                                 fontSize: 12,
                                 color: low ? colors.danger : colors.muted)),
+                        if (!busy && dev.battery?.charging == true)
+                          Icon(Icons.bolt, size: 13, color: colors.muted),
                       ],
                     ]),
                   ),
@@ -114,7 +116,7 @@ class _PlaudStatusChipState extends State<PlaudStatusChip> {
                   InkWell(
                     onTap: busy ? null : () => _pick(recorders),
                     child: const Padding(
-                      padding: EdgeInsets.fromLTRB(0, 7, 6, 7),
+                      padding: EdgeInsets.fromLTRB(0, 7, 4, 7),
                       child: Icon(Icons.arrow_drop_down, size: 18),
                     ),
                   ),

@@ -42,8 +42,9 @@ String plaudModelLabel(String serial) {
 }
 
 /// "85%" for the library header chip; null when the recorder was never read.
+/// (Charging is shown by the chip with a bolt icon, not in this text.)
 String? plaudBatteryShort(PlaudBatteryReading? r) =>
-    r == null ? null : '${r.level}%${r.charging == true ? ' +' : ''}';
+    r == null ? null : '${r.level}%';
 
 /// Which recorder the library header chip stands for: the one syncing now,
 /// else the one the user picked, else the one synced last, else the first.

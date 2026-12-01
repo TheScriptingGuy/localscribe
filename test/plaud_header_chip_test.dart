@@ -60,7 +60,7 @@ void main() {
       expect(
           plaudBatteryShort(
               PlaudBatteryReading(level: 85, charging: true, readAt: t)),
-          '85% +');
+          '85%');
     });
 
     test('last sync detail', () {
